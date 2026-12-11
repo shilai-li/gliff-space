@@ -1,0 +1,23 @@
+# Rust
+/rust/target/
+**/target/
+
+# Android / Gradle
+.gradle/
+.idea/
+*.iml
+local.properties
+app/build/
+build/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Built JNI libraries (regenerated via scripts/build_rust.sh)
+app/src/main/jniLibs/
+
+# OS / misc
+.DS_Store
+*.log

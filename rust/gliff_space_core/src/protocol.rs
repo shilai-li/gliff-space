@@ -1,0 +1,722 @@
+//! Gliff client protocol session loop reusing `gliff_proto` and `gliff_transport::Framed`.
+
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{bail, Result};
+use bytes::Bytes;
+use gliff_proto::{
+    is_incompatible, version_mismatch, Axis, ChromaMode, ClientCaps, ClientMsg, ClipboardMsg,
+    Codec, ServerMsg, VideoPipeline, ERROR_ENDED_BY_HOST, FEATURE_LOCK_STATE, PROTOCOL_VERSION,
+};
+use gliff_transport::Framed;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+use crate::clipboard::TextClipboardEngine;
+use crate::transport::{self, TransportConfig};
+
+const MAX_DECODE_SIDE: u32 = 4096;
+const MAX_CURSOR_SIDE: u32 = 1024;
+const MAX_CLIPBOARD_CHUNK: usize = gliff_proto::clipboard::CHUNK;
+
+/// Configuration for a single client session.
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    pub transport: TransportConfig,
+    /// Initial window width/height in physical pixels (sent via Resize after connect).
+    /// `0x0` requests matching the remote host's native monitor.
+    pub initial_width: u32,
+    pub initial_height: u32,
+    /// Initial logical scale (e.g. 1.0 - 2.0).
+    pub initial_scale: f32,
+    /// Maximum stream dimensions advertised in `ClientCaps`.
+    pub max_width: u32,
+    pub max_height: u32,
+    /// When true, `run_protocol` sends `FrameAck` immediately upon receiving a frame.
+    /// Android JNI sets this to false and sends `SessionCommand::FrameAck` right after
+    /// submitting the frame to `MediaCodec` so the server paces to actual decode throughput.
+    pub auto_ack_frames: bool,
+}
+
+/// Commands pushed from Kotlin/UI into the running Rust session.
+#[derive(Debug, Clone)]
+pub enum SessionCommand {
+    Resize {
+        width: u32,
+        height: u32,
+        scale: f32,
+    },
+    Key {
+        keycode: u32,
+        pressed: bool,
+    },
+    Locks {
+        caps: bool,
+        num: bool,
+    },
+    PointerMotion {
+        x: f64,
+        y: f64,
+    },
+    PointerButton {
+        button: u32,
+        pressed: bool,
+    },
+    PointerAxis {
+        axis: Axis,
+        value: f64,
+        discrete: Option<i32>,
+        stop: bool,
+    },
+    RequestKeyframe,
+    FrameAck {
+        frame_id: u64,
+        decoded_at_ms: u64,
+    },
+    ClipboardText(String),
+    Disconnect,
+}
+
+/// Events emitted by the Rust session to Kotlin/UI (or CLI harness).
+#[derive(Debug, Clone)]
+pub enum SessionEvent {
+    Connecting,
+    HostKeyFingerprint(String),
+    Connected {
+        output_name: String,
+        headless: bool,
+        server_pipeline: String,
+    },
+    StreamConfig {
+        width: u32,
+        height: u32,
+        view_width: u32,
+        view_height: u32,
+        scale_milli: u32,
+        fps_cap: u32,
+        extradata: Vec<u8>,
+    },
+    VideoFrame {
+        frame_id: u64,
+        pts_us: u64,
+        keyframe: bool,
+        data: Bytes,
+    },
+    CursorShape {
+        id: u32,
+        width: u32,
+        height: u32,
+        hot_x: i32,
+        hot_y: i32,
+        bgra: Vec<u8>,
+    },
+    CursorPos {
+        x: f64,
+        y: f64,
+        shape_id: u32,
+        visible: bool,
+    },
+    ClipboardText(String),
+    Stats {
+        fps: f32,
+        mbit: f32,
+    },
+    Error {
+        code: u16,
+        message: String,
+        fatal: bool,
+    },
+    Closed,
+}
+
+pub async fn run_session(
+    cfg: SessionConfig,
+    cmd_rx: UnboundedReceiver<SessionCommand>,
+    event_tx: UnboundedSender<SessionEvent>,
+) {
+    let _ = event_tx.send(SessionEvent::Connecting);
+    let connected = match transport::connect(&cfg.transport).await {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = event_tx.send(SessionEvent::Error {
+                code: 0,
+                message: format!("{e:#}"),
+                fatal: false,
+            });
+            let _ = event_tx.send(SessionEvent::Closed);
+            return;
+        }
+    };
+
+    if let Some(fp) = connected.host_fingerprint {
+        let _ = event_tx.send(SessionEvent::HostKeyFingerprint(fp));
+    }
+
+    let mut cfg = cfg;
+    if cfg.initial_width == 0 && cfg.initial_height == 0 {
+        if let Some(host_mode) = connected.host_monitor {
+            cfg.initial_width = host_mode.width;
+            cfg.initial_height = host_mode.height;
+            cfg.initial_scale = host_mode.scale;
+        }
+    }
+
+    if let Err(e) = run_protocol(connected.reader, connected.writer, cfg, cmd_rx, &event_tx).await {
+        if let Some(proto_err) = e.downcast_ref::<ProtocolError>() {
+            let _ = event_tx.send(SessionEvent::Error {
+                code: proto_err.code,
+                message: proto_err.message.clone(),
+                fatal: proto_err.fatal,
+            });
+        } else {
+            let _ = event_tx.send(SessionEvent::Error {
+                code: 0,
+                message: format!("{e:#}"),
+                fatal: false,
+            });
+        }
+    }
+    let _ = event_tx.send(SessionEvent::Closed);
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct ProtocolError {
+    code: u16,
+    message: String,
+    fatal: bool,
+}
+
+pub async fn run_protocol<R, W>(
+    rd: R,
+    wr: W,
+    cfg: SessionConfig,
+    mut cmd_rx: UnboundedReceiver<SessionCommand>,
+    event_tx: &UnboundedSender<SessionEvent>,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let mut reader = Framed::new(rd);
+    let mut writer = Framed::new(wr);
+
+    // Phase 1 video: advertise Single420 + H264 so one MediaCodec Surface decoder
+    // handles the stream with minimal latency.
+    let caps = ClientCaps {
+        codecs: vec![Codec::H264],
+        max_width: cfg.max_width.clamp(64, MAX_DECODE_SIDE),
+        max_height: cfg.max_height.clamp(64, MAX_DECODE_SIDE),
+        chroma: vec![ChromaMode::Single420],
+        features: vec![FEATURE_LOCK_STATE.to_string()],
+    };
+
+    writer
+        .write_msg(&ClientMsg::Hello {
+            version: PROTOCOL_VERSION,
+            // Empty keymap instructs gliff-server to use its default US XKB keymap.
+            keymap: String::new(),
+            caps,
+        })
+        .await?;
+
+    // Wait for HelloAck + initial StreamConfig, answering any early Ping immediately.
+    let mut got_ack = false;
+    let mut server_locks = false;
+    let mut output_name = String::new();
+    let mut headless = false;
+
+    let initial_stream = loop {
+        match reader.read_msg::<ServerMsg>().await? {
+            ServerMsg::HelloAck {
+                version,
+                session,
+                features,
+                ..
+            } => {
+                if version != PROTOCOL_VERSION {
+                    return Err(ProtocolError {
+                        code: gliff_proto::ERROR_VERSION,
+                        message: version_mismatch(PROTOCOL_VERSION, version).to_string(),
+                        fatal: true,
+                    }
+                    .into());
+                }
+                output_name = session.output;
+                headless = session.headless;
+                server_locks = features.iter().any(|f| f == FEATURE_LOCK_STATE);
+                got_ack = true;
+            }
+            ServerMsg::Ping { t } => {
+                writer.write_msg(&ClientMsg::Pong { t }).await?;
+            }
+            ServerMsg::StreamConfig {
+                codec,
+                chroma,
+                pipeline,
+                width,
+                height,
+                scale_milli,
+                extradata,
+                view_width,
+                view_height,
+                fps_cap,
+                ..
+            } if got_ack => {
+                if codec != Codec::H264 {
+                    bail!("unsupported server codec {codec:?}; expected H264");
+                }
+                validate_dimensions(width, height)?;
+                let pipeline_label = pipeline.map_or("unknown", VideoPipeline::label).to_string();
+                let _ = event_tx.send(SessionEvent::Connected {
+                    output_name: output_name.clone(),
+                    headless,
+                    server_pipeline: pipeline_label,
+                });
+                let _ = event_tx.send(SessionEvent::StreamConfig {
+                    width,
+                    height,
+                    view_width,
+                    view_height,
+                    scale_milli,
+                    fps_cap,
+                    extradata,
+                });
+                tracing::info!(
+                    width,
+                    height,
+                    view_width,
+                    view_height,
+                    scale_milli,
+                    fps_cap,
+                    ?chroma,
+                    headless,
+                    "gliff session connected"
+                );
+                break (view_width, view_height);
+            }
+            ServerMsg::Error { code, message, .. } => {
+                return Err(server_error(code, message));
+            }
+            other => {
+                tracing::debug!(?other, "ignoring message before StreamConfig");
+            }
+        }
+    };
+
+    // Dedicated writer task so reads never deadlock against writes.
+    let (out_tx, mut out_rx) = unbounded_channel::<(ClientMsg, Bytes)>();
+    let mut writer_task = tokio::spawn(async move {
+        while let Some((msg, payload)) = out_rx.recv().await {
+            if payload.is_empty() {
+                writer.write_msg(&msg).await?;
+            } else {
+                writer.write_msg_with_payloads(&msg, &[&payload]).await?;
+            }
+        }
+        Ok::<(), gliff_transport::Error>(())
+    });
+
+    // If the client requested an explicit size differing from the server's initial
+    // stream, send Resize right away (in mirror mode with 0x0, keep the host's native output).
+    let init_w = cfg.initial_width & !1;
+    let init_h = cfg.initial_height & !1;
+    if init_w >= 64 && init_h >= 64 && (init_w, init_h) != initial_stream {
+        let _ = out_tx.send((
+            ClientMsg::Resize {
+                width: init_w,
+                height: init_h,
+                scale: cfg.initial_scale.clamp(0.5, 4.0),
+            },
+            Bytes::new(),
+        ));
+    }
+
+    let mut clipboard = TextClipboardEngine::default();
+    let mut frames_since = 0u32;
+    let mut bytes_since = 0u64;
+    let mut last_stats = Instant::now();
+
+    loop {
+        tokio::select! {
+            read = reader.read_msg::<ServerMsg>() => {
+                let msg = match read {
+                    Ok(m) => m,
+                    Err(gliff_transport::Error::Closed) => break,
+                    Err(e) => return Err(e.into()),
+                };
+                match msg {
+                    ServerMsg::VideoFrame {
+                        frame_id,
+                        pts_us,
+                        keyframe,
+                        data_len,
+                        aux_len,
+                        ..
+                    } => {
+                        let main = reader.read_payload(data_len).await?;
+                        if aux_len > 0 {
+                            let _ = reader.read_payload(aux_len).await?;
+                        }
+                        bytes_since += u64::from(data_len) + u64::from(aux_len);
+                        frames_since += 1;
+
+                        let _ = event_tx.send(SessionEvent::VideoFrame {
+                            frame_id,
+                            pts_us,
+                            keyframe,
+                            data: main,
+                        });
+                        if cfg.auto_ack_frames {
+                            let _ = out_tx.send((
+                                ClientMsg::FrameAck {
+                                    frame_id,
+                                    decoded_at_ms: now_ms(),
+                                },
+                                Bytes::new(),
+                            ));
+                        }
+                    }
+                    ServerMsg::StreamConfig {
+                        codec,
+                        width,
+                        height,
+                        scale_milli,
+                        extradata,
+                        view_width,
+                        view_height,
+                        fps_cap,
+                        ..
+                    } => {
+                        if codec != Codec::H264 {
+                            bail!("server switched to unsupported codec {codec:?}");
+                        }
+                        validate_dimensions(width, height)?;
+                        let _ = event_tx.send(SessionEvent::StreamConfig {
+                            width,
+                            height,
+                            view_width,
+                            view_height,
+                            scale_milli,
+                            fps_cap,
+                            extradata,
+                        });
+                    }
+                    ServerMsg::CursorShape {
+                        id,
+                        width,
+                        height,
+                        hot_x,
+                        hot_y,
+                        argb_len,
+                    } => {
+                        let fits = (1..=MAX_CURSOR_SIDE).contains(&width)
+                            && (1..=MAX_CURSOR_SIDE).contains(&height)
+                            && u64::from(argb_len) == u64::from(width) * u64::from(height) * 4;
+                        let bgra = if fits {
+                            reader.read_payload(argb_len).await?.to_vec()
+                        } else {
+                            Vec::new()
+                        };
+                        let _ = event_tx.send(SessionEvent::CursorShape {
+                            id,
+                            width,
+                            height,
+                            hot_x,
+                            hot_y,
+                            bgra,
+                        });
+                    }
+                    ServerMsg::CursorPos {
+                        x,
+                        y,
+                        shape_id,
+                        visible,
+                    } => {
+                        let _ = event_tx.send(SessionEvent::CursorPos {
+                            x,
+                            y,
+                            shape_id,
+                            visible,
+                        });
+                    }
+                    ServerMsg::Ping { t } => {
+                        let _ = out_tx.send((ClientMsg::Pong { t }, Bytes::new()));
+                    }
+                    ServerMsg::Pong { .. } | ServerMsg::HelloAck { .. } => {}
+                    ServerMsg::Error { code, message, .. } => {
+                        return Err(server_error(code, message));
+                    }
+                    other => {
+                        if let Ok(clip_msg) = other.into_clipboard() {
+                            let payload = match &clip_msg {
+                                ClipboardMsg::Data { data_len, .. } => {
+                                    if *data_len as usize > MAX_CLIPBOARD_CHUNK {
+                                        bail!("clipboard chunk {data_len} exceeds limit");
+                                    }
+                                    reader.read_payload(*data_len).await?
+                                }
+                                _ => Bytes::new(),
+                            };
+                            let (replies, maybe_text) = clipboard.on_server_msg(clip_msg, payload);
+                            for (reply, bytes) in replies {
+                                let _ = out_tx.send((ClientMsg::from(reply), bytes));
+                            }
+                            if let Some(text) = maybe_text {
+                                let _ = event_tx.send(SessionEvent::ClipboardText(text));
+                            }
+                        }
+                    }
+                }
+            }
+            cmd = cmd_rx.recv() => {
+                match cmd {
+                    Some(SessionCommand::Resize { width, height, scale }) => {
+                        let w = (width & !1).clamp(64, MAX_DECODE_SIDE);
+                        let h = (height & !1).clamp(64, MAX_DECODE_SIDE);
+                        let _ = out_tx.send((
+                            ClientMsg::Resize {
+                                width: w,
+                                height: h,
+                                scale: scale.clamp(0.5, 4.0),
+                            },
+                            Bytes::new(),
+                        ));
+                    }
+                    Some(SessionCommand::Key { keycode, pressed }) => {
+                        let _ = out_tx.send((ClientMsg::Key { keycode, pressed }, Bytes::new()));
+                    }
+                    Some(SessionCommand::Locks { caps, num }) => {
+                        if server_locks {
+                            let _ = out_tx.send((ClientMsg::Locks { caps, num }, Bytes::new()));
+                        }
+                    }
+                    Some(SessionCommand::PointerMotion { x, y }) => {
+                        let _ = out_tx.send((ClientMsg::PointerMotion { x, y }, Bytes::new()));
+                    }
+                    Some(SessionCommand::PointerButton { button, pressed }) => {
+                        let _ = out_tx.send((ClientMsg::PointerButton { button, pressed }, Bytes::new()));
+                    }
+                    Some(SessionCommand::PointerAxis { axis, value, discrete, stop }) => {
+                        let _ = out_tx.send((
+                            ClientMsg::PointerAxis { axis, value, discrete, stop },
+                            Bytes::new(),
+                        ));
+                    }
+                    Some(SessionCommand::RequestKeyframe) => {
+                        let _ = out_tx.send((ClientMsg::RequestKeyframe, Bytes::new()));
+                    }
+                    Some(SessionCommand::FrameAck { frame_id, decoded_at_ms }) => {
+                        let _ = out_tx.send((
+                            ClientMsg::FrameAck { frame_id, decoded_at_ms },
+                            Bytes::new(),
+                        ));
+                    }
+                    Some(SessionCommand::ClipboardText(text)) => {
+                        for (msg, bytes) in clipboard.set_local_text(text) {
+                            let _ = out_tx.send((ClientMsg::from(msg), bytes));
+                        }
+                    }
+                    Some(SessionCommand::Disconnect) | None => {
+                        let _ = out_tx.send((ClientMsg::Bye, Bytes::new()));
+                        drop(out_tx);
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_millis(250),
+                            writer_task,
+                        ).await;
+                        return Ok(());
+                    }
+                }
+            }
+            written = &mut writer_task => {
+                match written {
+                    Ok(Ok(())) => break,
+                    Ok(Err(e)) => return Err(e.into()),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+
+        let elapsed = last_stats.elapsed().as_secs_f32();
+        if elapsed >= 1.0 {
+            let _ = event_tx.send(SessionEvent::Stats {
+                fps: frames_since as f32 / elapsed,
+                mbit: (bytes_since as f32 * 8.0) / 1_000_000.0 / elapsed,
+            });
+            frames_since = 0;
+            bytes_since = 0;
+            last_stats = Instant::now();
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_dimensions(width: u32, height: u32) -> Result<()> {
+    anyhow::ensure!(
+        width > 0
+            && height > 0
+            && width <= MAX_DECODE_SIDE
+            && height <= MAX_DECODE_SIDE
+            && width % 2 == 0
+            && height % 2 == 0,
+        "invalid stream dimensions {width}x{height}"
+    );
+    Ok(())
+}
+
+fn server_error(code: u16, message: String) -> anyhow::Error {
+    ProtocolError {
+        code,
+        message,
+        fatal: is_incompatible(code) || code == ERROR_ENDED_BY_HOST,
+    }
+    .into()
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gliff_proto::{OutputInfo, SessionInfo};
+
+    #[tokio::test]
+    async fn handshake_single420_frame_ack_and_resize() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (c_rd, c_wr) = tokio::io::split(client_io);
+        let (s_rd, s_wr) = tokio::io::split(server_io);
+
+        let (cmd_tx, cmd_rx) = unbounded_channel();
+        let (ev_tx, mut ev_rx) = unbounded_channel();
+
+        let cfg = SessionConfig {
+            transport: TransportConfig::Tcp {
+                addr: "127.0.0.1:0".into(),
+            },
+            initial_width: 1280,
+            initial_height: 800,
+            initial_scale: 1.5,
+            max_width: 3840,
+            max_height: 2160,
+            auto_ack_frames: true,
+        };
+
+        let server = tokio::spawn(async move {
+            let mut rd = Framed::new(s_rd);
+            let mut wr = Framed::new(s_wr);
+
+            let hello: ClientMsg = rd.read_msg().await.unwrap();
+            match hello {
+                ClientMsg::Hello { version, caps, .. } => {
+                    assert_eq!(version, PROTOCOL_VERSION);
+                    assert_eq!(caps.codecs, vec![Codec::H264]);
+                    assert_eq!(caps.chroma, vec![ChromaMode::Single420]);
+                }
+                other => panic!("expected Hello, got {other:?}"),
+            }
+
+            wr.write_msg(&ServerMsg::HelloAck {
+                version: PROTOCOL_VERSION,
+                session: SessionInfo {
+                    headless: true,
+                    output: "HEADLESS-1".into(),
+                },
+                outputs: vec![OutputInfo {
+                    name: "HEADLESS-1".into(),
+                    width: 1920,
+                    height: 1080,
+                    scale_milli: 1000,
+                }],
+                features: vec![FEATURE_LOCK_STATE.into()],
+            })
+            .await
+            .unwrap();
+            wr.write_msg(&ServerMsg::Ping { t: 99 }).await.unwrap();
+            let pong: ClientMsg = rd.read_msg().await.unwrap();
+            assert_eq!(pong, ClientMsg::Pong { t: 99 });
+
+            wr.write_msg(&ServerMsg::StreamConfig {
+                codec: Codec::H264,
+                chroma: ChromaMode::Single420,
+                pipeline: Some(VideoPipeline::Gpu),
+                width: 1920,
+                height: 1080,
+                scale_milli: 1000,
+                extradata: vec![],
+                aux_extradata: None,
+                view_width: 1920,
+                view_height: 1080,
+                fps_cap: 60,
+            })
+            .await
+            .unwrap();
+
+            let resize: ClientMsg = rd.read_msg().await.unwrap();
+            assert_eq!(
+                resize,
+                ClientMsg::Resize {
+                    width: 1280,
+                    height: 800,
+                    scale: 1.5,
+                }
+            );
+
+            let nal = vec![0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1e];
+            wr.write_msg_with_payloads(
+                &ServerMsg::VideoFrame {
+                    frame_id: 7,
+                    pts_us: 123_456,
+                    keyframe: true,
+                    damage: vec![],
+                    data_len: nal.len() as u32,
+                    aux_len: 0,
+                },
+                &[&nal],
+            )
+            .await
+            .unwrap();
+
+            let ack: ClientMsg = rd.read_msg().await.unwrap();
+            assert!(matches!(ack, ClientMsg::FrameAck { frame_id: 7, .. }));
+
+            let bye: ClientMsg = rd.read_msg().await.unwrap();
+            assert_eq!(bye, ClientMsg::Bye);
+        });
+
+        let client = tokio::spawn(async move {
+            run_protocol(c_rd, c_wr, cfg, cmd_rx, &ev_tx).await.unwrap();
+        });
+
+        assert!(matches!(
+            ev_rx.recv().await.unwrap(),
+            SessionEvent::Connected { headless: true, .. }
+        ));
+        assert!(matches!(
+            ev_rx.recv().await.unwrap(),
+            SessionEvent::StreamConfig {
+                width: 1920,
+                height: 1080,
+                ..
+            }
+        ));
+        match ev_rx.recv().await.unwrap() {
+            SessionEvent::VideoFrame {
+                frame_id: 7,
+                keyframe: true,
+                data,
+                ..
+            } => assert_eq!(&data[..], &[0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1e]),
+            other => panic!("expected VideoFrame, got {other:?}"),
+        }
+
+        cmd_tx.send(SessionCommand::Disconnect).unwrap();
+        client.await.unwrap();
+        server.await.unwrap();
+    }
+}

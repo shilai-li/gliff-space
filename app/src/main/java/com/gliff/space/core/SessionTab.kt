@@ -1,0 +1,324 @@
+package com.gliff.space.core
+
+import android.graphics.Bitmap
+import java.util.UUID
+
+enum class ConnectionState {
+    IDLE,
+    CONNECTING,
+    CONNECTED,
+    ERROR,
+    CLOSED
+}
+
+data class StreamGeometry(
+    val streamWidth: Int = 1920,
+    val streamHeight: Int = 1080,
+    val viewWidth: Int = 1920,
+    val viewHeight: Int = 1080,
+    val scaleMilli: Int = 1000,
+    val fpsCap: Int = 60,
+    val extradata: ByteArray = ByteArray(0)
+) {
+    val logicalWidth: Double
+        get() = streamWidth.toDouble() / (scaleMilli.coerceAtLeast(100) / 1000.0)
+
+    val logicalHeight: Double
+        get() = streamHeight.toDouble() / (scaleMilli.coerceAtLeast(100) / 1000.0)
+}
+
+interface SessionTabListener {
+    fun onTabStateChanged(tab: SessionTab)
+    fun onTabHostKeyFingerprint(tab: SessionTab, fingerprint: String)
+    fun onTabStreamConfig(tab: SessionTab, geometry: StreamGeometry)
+    fun onTabVideoFrame(tab: SessionTab, frameId: Long, ptsUs: Long, keyframe: Boolean, data: ByteArray)
+    fun onTabCursorChanged(tab: SessionTab)
+    fun onTabCursorMoved(tab: SessionTab, x: Double, y: Double, visible: Boolean)
+    fun onTabClipboardText(tab: SessionTab, text: String)
+}
+
+/**
+ * Owns one native Rust gliff session corresponding to a single tab (and remote `--headless`
+ * screen). Multiple tabs can stay connected simultaneously inside one or more spatial windows.
+ */
+class SessionTab(
+    var profile: HostProfile,
+    private val listener: SessionTabListener
+) {
+    val tabId: String = UUID.randomUUID().toString()
+
+    @Volatile
+    var state: ConnectionState = ConnectionState.IDLE
+        private set
+
+    @Volatile
+    var statusMessage: String = "Disconnected"
+        private set
+
+    @Volatile
+    var outputName: String = ""
+        private set
+
+    @Volatile
+    var headless: Boolean = true
+        private set
+
+    @Volatile
+    var serverPipeline: String = ""
+        private set
+
+    @Volatile
+    var geometry: StreamGeometry = StreamGeometry()
+        private set
+
+    @Volatile
+    var fps: Float = 0f
+        private set
+
+    @Volatile
+    var mbit: Float = 0f
+        private set
+
+    @Volatile
+    var cursorBitmap: Bitmap? = null
+        private set
+
+    @Volatile
+    var cursorHotX: Int = 0
+        private set
+
+    @Volatile
+    var cursorHotY: Int = 0
+        private set
+
+    private val handleLock = Any()
+    private var nativeHandle: Long = 0L
+
+    fun connect(initWidth: Int, initHeight: Int, initScale: Float) {
+        disconnect()
+        state = ConnectionState.CONNECTING
+        statusMessage = "Connecting to ${profile.displayLabel()}…"
+        listener.onTabStateChanged(this)
+
+        val callback = object : SessionCallback {
+            override fun onConnecting() {
+                state = ConnectionState.CONNECTING
+                statusMessage = "Connecting to ${profile.displayLabel()}…"
+                listener.onTabStateChanged(this@SessionTab)
+            }
+
+            override fun onHostKeyFingerprint(fingerprint: String) {
+                listener.onTabHostKeyFingerprint(this@SessionTab, fingerprint)
+            }
+
+            override fun onConnected(outputName: String, headless: Boolean, serverPipeline: String) {
+                this@SessionTab.outputName = outputName
+                this@SessionTab.headless = headless
+                this@SessionTab.serverPipeline = serverPipeline
+                state = ConnectionState.CONNECTED
+                statusMessage = "Connected ($outputName)"
+                listener.onTabStateChanged(this@SessionTab)
+            }
+
+            override fun onStreamConfig(
+                width: Int,
+                height: Int,
+                viewWidth: Int,
+                viewHeight: Int,
+                scaleMilli: Int,
+                fpsCap: Int,
+                extradata: ByteArray
+            ) {
+                val geom = StreamGeometry(
+                    streamWidth = width,
+                    streamHeight = height,
+                    viewWidth = viewWidth,
+                    viewHeight = viewHeight,
+                    scaleMilli = scaleMilli,
+                    fpsCap = fpsCap,
+                    extradata = extradata
+                )
+                geometry = geom
+                listener.onTabStreamConfig(this@SessionTab, geom)
+                listener.onTabStateChanged(this@SessionTab)
+            }
+
+            override fun onVideoFrame(
+                frameId: Long,
+                ptsUs: Long,
+                keyframe: Boolean,
+                data: ByteArray
+            ) {
+                listener.onTabVideoFrame(this@SessionTab, frameId, ptsUs, keyframe, data)
+            }
+
+            override fun onCursorShape(
+                id: Int,
+                width: Int,
+                height: Int,
+                hotX: Int,
+                hotY: Int,
+                bgra: ByteArray
+            ) {
+                cursorBitmap = decodeBgraCursor(width, height, bgra)
+                cursorHotX = hotX.coerceIn(0, (width - 1).coerceAtLeast(0))
+                cursorHotY = hotY.coerceIn(0, (height - 1).coerceAtLeast(0))
+                listener.onTabCursorChanged(this@SessionTab)
+            }
+
+            override fun onCursorPos(x: Double, y: Double, shapeId: Int, visible: Boolean) {
+                listener.onTabCursorMoved(this@SessionTab, x, y, visible)
+            }
+
+            override fun onClipboardText(text: String) {
+                listener.onTabClipboardText(this@SessionTab, text)
+            }
+
+            override fun onStats(fps: Float, mbit: Float) {
+                this@SessionTab.fps = fps
+                this@SessionTab.mbit = mbit
+                listener.onTabStateChanged(this@SessionTab)
+            }
+
+            override fun onError(code: Int, message: String, fatal: Boolean) {
+                state = ConnectionState.ERROR
+                statusMessage = if (code != 0) "Error $code: $message" else message
+                listener.onTabStateChanged(this@SessionTab)
+            }
+
+            override fun onClosed() {
+                if (state != ConnectionState.ERROR) {
+                    state = ConnectionState.CLOSED
+                    statusMessage = "Session closed"
+                }
+                fps = 0f
+                mbit = 0f
+                listener.onTabStateChanged(this@SessionTab)
+            }
+        }
+
+        val handle = when (profile.transportType) {
+            TransportType.TCP -> NativeBridge.nativeStartTcpSession(
+                addr = "${profile.host}:${profile.port}",
+                initWidth = initWidth,
+                initHeight = initHeight,
+                initScale = initScale,
+                maxWidth = 3840,
+                maxHeight = 2160,
+                callback = callback
+            )
+            TransportType.SSH -> NativeBridge.nativeStartSshSession(
+                host = profile.host,
+                port = profile.port,
+                username = profile.username,
+                privateKeyPem = profile.privateKeyPem,
+                passphrase = profile.passphrase,
+                password = profile.password,
+                remoteCommand = profile.remoteCommand,
+                expectedFingerprint = profile.hostKeyFingerprint,
+                initWidth = initWidth,
+                initHeight = initHeight,
+                initScale = initScale,
+                maxWidth = 3840,
+                maxHeight = 2160,
+                callback = callback
+            )
+        }
+        synchronized(handleLock) {
+            nativeHandle = handle
+        }
+    }
+
+    fun sendResize(width: Int, height: Int, scale: Float) {
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L && width >= 64 && height >= 64) {
+            NativeBridge.nativeSendResize(h, width, height, scale)
+        }
+    }
+
+    fun sendKey(evdevCode: Int, pressed: Boolean) {
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L) NativeBridge.nativeSendKey(h, evdevCode, pressed)
+    }
+
+    fun sendLocks(caps: Boolean, num: Boolean) {
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L) NativeBridge.nativeSendLocks(h, caps, num)
+    }
+
+    fun sendPointerMotion(x: Double, y: Double) {
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L) NativeBridge.nativeSendPointerMotion(h, x, y)
+    }
+
+    fun sendPointerButton(evdevButton: Int, pressed: Boolean) {
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L) NativeBridge.nativeSendPointerButton(h, evdevButton, pressed)
+    }
+
+    fun sendPointerAxis(axis: Int, value: Double, discrete: Int?, stop: Boolean) {
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L) {
+            NativeBridge.nativeSendPointerAxis(
+                h,
+                axis,
+                value,
+                discrete != null,
+                discrete ?: 0,
+                stop
+            )
+        }
+    }
+
+    fun sendRequestKeyframe() {
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L) NativeBridge.nativeSendRequestKeyframe(h)
+    }
+
+    fun sendClipboardText(text: String) {
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L) NativeBridge.nativeSendClipboardText(h, text)
+    }
+
+    fun disconnect() {
+        val old = synchronized(handleLock) {
+            val h = nativeHandle
+            nativeHandle = 0L
+            h
+        }
+        if (old != 0L) {
+            NativeBridge.nativeDestroy(old)
+        }
+        if (state == ConnectionState.CONNECTED || state == ConnectionState.CONNECTING) {
+            state = ConnectionState.CLOSED
+            statusMessage = "Disconnected"
+        }
+    }
+
+    fun statsSummary(): String {
+        if (state != ConnectionState.CONNECTED) return ""
+        val pipe = if (serverPipeline.isNotEmpty()) "${serverPipeline.uppercase()}→HW" else "HW"
+        return "${geometry.streamWidth}×${geometry.streamHeight} · %.0f fps · %.1f Mbps · %s".format(
+            fps,
+            mbit,
+            pipe
+        )
+    }
+
+    private fun decodeBgraCursor(width: Int, height: Int, bgra: ByteArray): Bitmap? {
+        if (width <= 0 || height <= 0 || bgra.size != width * height * 4) return null
+        val pixels = IntArray(width * height)
+        var nonTransparent = false
+        for (i in pixels.indices) {
+            val off = i * 4
+            val b = bgra[off].toInt() and 0xFF
+            val g = bgra[off + 1].toInt() and 0xFF
+            val r = bgra[off + 2].toInt() and 0xFF
+            val a = bgra[off + 3].toInt() and 0xFF
+            if (a > 0) nonTransparent = true
+            pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        if (!nonTransparent) return null
+        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+    }
+}

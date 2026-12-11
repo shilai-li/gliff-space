@@ -1,0 +1,121 @@
+package com.gliff.space
+
+import android.view.KeyEvent
+import android.view.MotionEvent
+import com.gliff.space.input.InputMapper
+import com.gliff.space.input.InputSink
+import com.gliff.space.video.H264SurfaceDecoder
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class InputMapperTest {
+
+    private class RecordingSink : InputSink {
+        val keys = mutableListOf<Pair<Int, Boolean>>()
+        val motions = mutableListOf<Pair<Double, Double>>()
+        val buttons = mutableListOf<Pair<Int, Boolean>>()
+        val axes = mutableListOf<Triple<Int, Double, Int?>>()
+        var releaseCount = 0
+
+        override fun sendKey(evdevCode: Int, pressed: Boolean) {
+            keys += evdevCode to pressed
+        }
+
+        override fun sendLocks(caps: Boolean, num: Boolean) {}
+
+        override fun sendPointerMotion(x: Double, y: Double) {
+            motions += x to y
+        }
+
+        override fun sendPointerButton(evdevButton: Int, pressed: Boolean) {
+            buttons += evdevButton to pressed
+        }
+
+        override fun sendPointerAxis(axis: Int, value: Double, discrete: Int?, stop: Boolean) {
+            axes += Triple(axis, value, discrete)
+        }
+
+        override fun onReleaseHotkey() {
+            releaseCount++
+        }
+    }
+
+    @Test
+    fun filtersKeyRepeatsAndTriggersShiftEscReleaseHotkey() {
+        val sink = RecordingSink()
+        val mapper = InputMapper(sink)
+
+        mapper.onKeyEvent(KeyEvent.KEYCODE_SHIFT_LEFT, 0, true, 0, true)
+        mapper.onKeyEvent(KeyEvent.KEYCODE_A, 0, true, 0, true)
+        // Auto-repeat press must be suppressed
+        mapper.onKeyEvent(KeyEvent.KEYCODE_A, 0, true, 1, true)
+        assertEquals(listOf(42 to true, 30 to true), sink.keys)
+
+        // Shift + Esc releases all held keys and invokes release callback
+        mapper.onKeyEvent(KeyEvent.KEYCODE_ESCAPE, 0, true, 0, true)
+        assertEquals(1, sink.releaseCount)
+        assertEquals(listOf(42 to true, 30 to true, 42 to false, 30 to false), sink.keys)
+    }
+
+    @Test
+    fun mapsAbsoluteAndRelativePointerMotionWithinLogicalBounds() {
+        val sink = RecordingSink()
+        val mapper = InputMapper(sink)
+        mapper.updateRemoteGeometry(1600.0, 1000.0)
+        mapper.updateVideoRect(0f, 0f, 800f, 500f)
+
+        val (ax, ay) = mapper.onAbsolutePointer(400f, 250f)
+        assertEquals(799.5, ax, 0.5)
+        assertEquals(499.5, ay, 0.5)
+
+        val (rx, ry) = mapper.onRelativePointer(100f, -50f)
+        assertEquals(ax + 100.0, rx, 0.01)
+        assertEquals(ay - 50.0, ry, 0.01)
+
+        // Clamps to desktop edges
+        val (cx, cy) = mapper.onRelativePointer(10_000f, -10_000f)
+        assertEquals(1599.0, cx, 0.01)
+        assertEquals(0.0, cy, 0.01)
+    }
+
+    @Test
+    fun diffsButtonMaskAndInvertsVerticalScrollForWayland() {
+        val sink = RecordingSink()
+        val mapper = InputMapper(sink)
+
+        mapper.syncButtonMask(MotionEvent.BUTTON_PRIMARY or MotionEvent.BUTTON_SECONDARY)
+        mapper.syncButtonMask(MotionEvent.BUTTON_SECONDARY)
+        mapper.syncButtonMask(0)
+
+        assertEquals(
+            listOf(
+                InputMapper.BTN_LEFT to true,
+                InputMapper.BTN_RIGHT to true,
+                InputMapper.BTN_LEFT to false,
+                InputMapper.BTN_RIGHT to false
+            ),
+            sink.buttons
+        )
+
+        // Android +1.0 vertical scroll = scroll up => Wayland negative value
+        mapper.onScroll(hScroll = 1.0f, vScroll = 1.0f)
+        assertEquals(2, sink.axes.size)
+        assertEquals(Triple(InputMapper.AXIS_VERTICAL, -15.0, -1), sink.axes[0])
+        assertEquals(Triple(InputMapper.AXIS_HORIZONTAL, 15.0, 1), sink.axes[1])
+    }
+
+    @Test
+    fun extractsAnnexBSpsAndPpsFromKeyframePayload() {
+        val sample = byteArrayOf(
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28, // SPS
+            0x00, 0x00, 0x00, 0x01, 0x68, 0xEE.toByte(), 0x3C, // PPS
+            0x00, 0x00, 0x00, 0x01, 0x65, 0x88.toByte(), 0x84.toByte() // IDR
+        )
+        val (sps, pps) = H264SurfaceDecoder.extractSpsPps(sample)
+        assertTrue(sps != null && pps != null)
+        assertArrayEquals(byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28), sps)
+        assertArrayEquals(byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x68, 0xEE.toByte(), 0x3C), pps)
+    }
+}

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">gliff-space</string>
+    <string name="add_host">+ Host</string>
+    <string name="new_window">New Window</string>
+    <string name="capture_mouse">Capture</string>
+    <string name="release_mouse">Release (Shift+Esc)</string>
+    <string name="reconnect">Reconnect</string>
+    <string name="edit_host">Edit</string>
+    <string name="delete_host">Delete</string>
+    <string name="connect">Connect</string>
+    <string name="cancel">Cancel</string>
+    <string name="save_and_connect">Save &amp; Connect</string>
+    <string name="save">Save</string>
+    <string name="import_key">Import Key File</string>
+    <string name="empty_title">gliff-space for PICO</string>
+    <string name="empty_subtitle">Stream a remote Hyprland desktop (gliff-server --headless) as a resizable spatial window.</string>
+    <string name="capture_hint">Pointer captured — press Shift+Esc to release</string>
+    <string name="released_hint">Pointer released — click Capture or tap screen</string>
+</resources>

@@ -1,0 +1,49 @@
+[package]
+name = "gliff_space_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "gliff_space_core"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "dev_connect"
+path = "src/bin/dev_connect.rs"
+
+[dependencies]
+anyhow = "1"
+bytes = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Upstream gliff protocol and framing crates (pinned commit for reproducibility)
+gliff-proto = { git = "https://github.com/omacom/gliff.git", rev = "c0a5981eb5026f542902e71e169f60b503d9569e" }
+gliff-transport = { git = "https://github.com/omacom/gliff.git", rev = "c0a5981eb5026f542902e71e169f60b503d9569e" }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "net", "sync", "time"] }
+
+# Pure-Rust + ring SSH client (no OpenSSL / aws-lc-sys CMake dependency on Android)
+russh = { version = "0.66", default-features = false, features = [
+    "ring",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
+
+# Android JNI bridge (compiled for Android targets and testable on host with feature/cfg)
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+android_logger = "0.15"
+log = "0.4"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "net", "sync", "time"] }
