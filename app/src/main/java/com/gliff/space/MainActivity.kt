@@ -6,10 +6,13 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.Surface
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -25,6 +28,7 @@ import com.gliff.space.core.StreamGeometry
 import com.gliff.space.core.TransportType
 import com.gliff.space.databinding.ActivityMainBinding
 import com.gliff.space.input.ClipboardBridge
+import com.gliff.space.input.GliffKeyCaptureBridge
 import com.gliff.space.input.InputMapper
 import com.gliff.space.input.InputSink
 import com.gliff.space.ui.ProfileEditorDialog
@@ -55,11 +59,37 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private var activeTab: SessionTab? = null
     private var surfaceReady = false
     private var topBarCollapsed = false
+    private var activityResumed = false
+    private var windowHasFocus = false
+    private var keyCapturePaused = false
     private var lastObservedState: ConnectionState = ConnectionState.IDLE
     private var lastAppliedWindowPx: Pair<Int, Int>? = null
     private var pendingKeyCallback: ((String) -> Unit)? = null
     private var hintHideRunnable: Runnable? = null
     private var barAutoHideRunnable: Runnable? = null
+
+    private val keyCaptureTarget = object : GliffKeyCaptureBridge.Target {
+        override fun onCapturedKeyEvent(
+            androidKeyCode: Int,
+            scanCode: Int,
+            pressed: Boolean,
+            repeatCount: Int,
+            shiftPressed: Boolean,
+            capsLockOn: Boolean,
+            numLockOn: Boolean
+        ): Boolean {
+            if (pressed && repeatCount == 0) {
+                inputMapper.syncLocks(capsLockOn, numLockOn)
+            }
+            return inputMapper.onKeyEvent(
+                androidKeyCode = androidKeyCode,
+                scanCode = scanCode,
+                pressed = pressed,
+                repeatCount = repeatCount,
+                shiftPressed = shiftPressed
+            )
+        }
+    }
 
     private val pickKeyLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -116,9 +146,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
             override fun onReleaseHotkey() {
                 mainHandler.post {
+                    keyCapturePaused = true
+                    updateKeyCaptureRegistration()
                     if (binding.desktopSurface.hasPointerCapture()) {
                         binding.desktopSurface.releasePointerCapture()
                     }
+                    refreshUi()
                     showHint(getString(R.string.released_hint))
                 }
             }
@@ -139,8 +172,37 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             spawnSpatialWindow(activeTab?.profile?.id)
         }
         binding.btnCapture.setOnClickListener {
+            keyCapturePaused = false
+            updateKeyCaptureRegistration()
             binding.desktopSurface.togglePointerCapture()
         }
+        binding.btnKeys.setOnClickListener {
+            if (!GliffKeyCaptureBridge.isServiceConnected) {
+                Toast.makeText(this, R.string.keys_enable_hint, Toast.LENGTH_LONG).show()
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+            } else {
+                keyCapturePaused = !keyCapturePaused
+                updateKeyCaptureRegistration()
+                refreshUi()
+                showHint(
+                    if (keyCapturePaused) {
+                        getString(R.string.released_hint)
+                    } else {
+                        "Super shortcuts active (Super+Space, Super+Enter) — Shift+Esc to release"
+                    }
+                )
+            }
+        }
+        GliffKeyCaptureBridge.setServiceStateListener(object : GliffKeyCaptureBridge.ServiceStateListener {
+            override fun onServiceConnectionChanged(connected: Boolean) {
+                mainHandler.post {
+                    updateKeyCaptureRegistration()
+                    refreshUi()
+                }
+            }
+        })
         binding.btnResolution.setOnClickListener {
             showResolutionMenu()
         }
@@ -179,8 +241,70 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         refreshUi()
     }
 
+    override fun onResume() {
+        super.onResume()
+        activityResumed = true
+        updateKeyCaptureRegistration()
+        refreshUi()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        activityResumed = false
+        updateKeyCaptureRegistration()
+        inputMapper.releaseAllHeldKeys()
+        inputMapper.releaseAllButtons()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        windowHasFocus = hasFocus
+        if (hasFocus && activeTab?.state == ConnectionState.CONNECTED) {
+            binding.desktopSurface.requestFocus()
+        } else if (!hasFocus) {
+            inputMapper.releaseAllHeldKeys()
+            inputMapper.releaseAllButtons()
+        }
+        updateKeyCaptureRegistration()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val isConnected = activeTab?.state == ConnectionState.CONNECTED
+        if (isConnected && !keyCapturePaused && currentFocus !is EditText) {
+            val pressed = when (event.action) {
+                KeyEvent.ACTION_DOWN -> true
+                KeyEvent.ACTION_UP -> false
+                else -> null
+            }
+            if (pressed != null && GliffKeyCaptureBridge.shouldInterceptKeyCode(event.keyCode, event.scanCode)) {
+                if (pressed && event.repeatCount == 0) {
+                    inputMapper.syncLocks(event.isCapsLockOn, event.isNumLockOn)
+                }
+                val handled = inputMapper.onKeyEvent(
+                    androidKeyCode = event.keyCode,
+                    scanCode = event.scanCode,
+                    pressed = pressed,
+                    repeatCount = event.repeatCount,
+                    shiftPressed = event.isShiftPressed
+                )
+                if (handled) return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun updateKeyCaptureRegistration() {
+        val shouldCapture = activityResumed &&
+            windowHasFocus &&
+            !keyCapturePaused &&
+            activeTab?.state == ConnectionState.CONNECTED
+        GliffKeyCaptureBridge.setActiveTarget(if (shouldCapture) keyCaptureTarget else null)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        GliffKeyCaptureBridge.setActiveTarget(null)
+        GliffKeyCaptureBridge.setServiceStateListener(null)
         hintHideRunnable?.let { mainHandler.removeCallbacks(it) }
         barAutoHideRunnable?.let { mainHandler.removeCallbacks(it) }
         clipboardBridge.stop()
@@ -341,6 +465,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             }
             binding.desktopSurface.requestFocus()
         }
+        updateKeyCaptureRegistration()
         refreshUi()
     }
 
@@ -398,6 +523,14 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         }
     }
 
+    override fun onDesktopInteracted() {
+        if (keyCapturePaused) {
+            keyCapturePaused = false
+            updateKeyCaptureRegistration()
+            refreshUi()
+        }
+    }
+
     // --- SessionTabListener (called on Rust JNI thread!) ---
 
     override fun onTabStateChanged(tab: SessionTab) {
@@ -406,12 +539,15 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 val prev = lastObservedState
                 lastObservedState = tab.state
                 if (tab.state == ConnectionState.CONNECTED && prev != ConnectionState.CONNECTED) {
+                    keyCapturePaused = false
                     clipboardBridge.pushCurrentLocalText()
+                    binding.desktopSurface.requestFocus()
                     scheduleTopBarAutoHide()
                 } else if (tab.state != ConnectionState.CONNECTED) {
                     barAutoHideRunnable?.let { mainHandler.removeCallbacks(it) }
                     topBarCollapsed = false
                 }
+                updateKeyCaptureRegistration()
             }
             refreshUi()
         }
@@ -575,6 +711,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
         binding.statsText.text = tab?.statsSummary().orEmpty()
         val isConnected = tab?.state == ConnectionState.CONNECTED
+        binding.btnKeys.visibility = if (isConnected) View.VISIBLE else View.GONE
+        binding.btnKeys.text = when {
+            !GliffKeyCaptureBridge.isServiceConnected -> getString(R.string.keys_enable)
+            keyCapturePaused -> getString(R.string.keys_paused)
+            else -> getString(R.string.keys_active)
+        }
         binding.btnCapture.visibility = if (isConnected) View.VISIBLE else View.GONE
         binding.btnResolution.visibility = if (isConnected) View.VISIBLE else View.GONE
         binding.btnHideBar.visibility = if (isConnected) View.VISIBLE else View.GONE

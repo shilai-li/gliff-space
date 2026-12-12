@@ -2,12 +2,14 @@ package com.gliff.space
 
 import android.view.KeyEvent
 import android.view.MotionEvent
+import com.gliff.space.input.GliffKeyCaptureBridge
 import com.gliff.space.input.InputMapper
 import com.gliff.space.input.InputSink
 import com.gliff.space.video.H264SurfaceDecoder
 import com.gliff.space.video.SpatialWindowSizing
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -131,5 +133,62 @@ class InputMapperTest {
         val (w2, h2) = SpatialWindowSizing.resolveDp(3840, 2160, 1000)
         assertEquals(2400f, w2, 0.5f)
         assertEquals(1350f, h2, 0.5f)
+    }
+
+    @Test
+    fun capturesSuperSpaceAndSuperEnterThroughAccessibilityBridgeWithoutSwallowingSystemButtons() {
+        val sink = RecordingSink()
+        val mapper = InputMapper(sink)
+        val target = object : GliffKeyCaptureBridge.Target {
+            override fun onCapturedKeyEvent(
+                androidKeyCode: Int,
+                scanCode: Int,
+                pressed: Boolean,
+                repeatCount: Int,
+                shiftPressed: Boolean,
+                capsLockOn: Boolean,
+                numLockOn: Boolean
+            ): Boolean = mapper.onKeyEvent(androidKeyCode, scanCode, pressed, repeatCount, shiftPressed)
+        }
+
+        try {
+            GliffKeyCaptureBridge.setActiveTarget(target)
+
+            // Super + Space -> evdev 125 + 57
+            assertTrue(GliffKeyCaptureBridge.handleKeyEvent(KeyEvent.KEYCODE_META_LEFT, 125, true, 0, false, false, false))
+            assertTrue(GliffKeyCaptureBridge.handleKeyEvent(KeyEvent.KEYCODE_SPACE, 57, true, 0, false, false, false))
+            assertTrue(GliffKeyCaptureBridge.handleKeyEvent(KeyEvent.KEYCODE_SPACE, 57, false, 0, false, false, false))
+            // Super + Enter -> evdev 125 + 28
+            assertTrue(GliffKeyCaptureBridge.handleKeyEvent(KeyEvent.KEYCODE_ENTER, 28, true, 0, false, false, false))
+            assertTrue(GliffKeyCaptureBridge.handleKeyEvent(KeyEvent.KEYCODE_ENTER, 28, false, 0, false, false, false))
+            assertTrue(GliffKeyCaptureBridge.handleKeyEvent(KeyEvent.KEYCODE_META_LEFT, 125, false, 0, false, false, false))
+
+            assertEquals(
+                listOf(
+                    125 to true,
+                    57 to true,
+                    57 to false,
+                    28 to true,
+                    28 to false,
+                    125 to false
+                ),
+                sink.keys
+            )
+
+            // Power, Volume, and controller Back/Home must NEVER be intercepted
+            assertFalse(GliffKeyCaptureBridge.handleKeyEvent(KeyEvent.KEYCODE_POWER, 116, true, 0, false, false, false))
+            assertFalse(GliffKeyCaptureBridge.handleKeyEvent(KeyEvent.KEYCODE_VOLUME_UP, 115, true, 0, false, false, false))
+            assertFalse(GliffKeyCaptureBridge.handleKeyEvent(KeyEvent.KEYCODE_HOME, 102, true, 0, false, false, false))
+            assertFalse(GliffKeyCaptureBridge.handleKeyEvent(KeyEvent.KEYCODE_BACK, 158, true, 0, false, false, false))
+
+            // When target becomes inactive mid-hold, matching UP is still swallowed cleanly
+            assertTrue(GliffKeyCaptureBridge.handleKeyEvent(KeyEvent.KEYCODE_META_LEFT, 125, true, 0, false, false, false))
+            GliffKeyCaptureBridge.setActiveTarget(null)
+            assertTrue(GliffKeyCaptureBridge.handleKeyEvent(KeyEvent.KEYCODE_META_LEFT, 125, false, 0, false, false, false))
+            // Subsequent unrelated presses pass through to Android when inactive
+            assertFalse(GliffKeyCaptureBridge.handleKeyEvent(KeyEvent.KEYCODE_SPACE, 57, true, 0, false, false, false))
+        } finally {
+            GliffKeyCaptureBridge.setActiveTarget(null)
+        }
     }
 }

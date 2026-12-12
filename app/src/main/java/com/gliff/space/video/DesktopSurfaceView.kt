@@ -32,6 +32,7 @@ class DesktopSurfaceView @JvmOverloads constructor(
         fun onSurfaceResized(width: Int, height: Int, scale: Float)
         fun onSurfaceDestroyed()
         fun onPointerCaptureChanged(captured: Boolean)
+        fun onDesktopInteracted() {}
     }
 
     var listener: Listener? = null
@@ -245,6 +246,7 @@ class DesktopSurfaceView @JvmOverloads constructor(
             MotionEvent.ACTION_BUTTON_PRESS,
             MotionEvent.ACTION_BUTTON_RELEASE -> {
                 requestFocus()
+                listener?.onDesktopInteracted()
                 mapper.onAbsolutePointer(event.x, event.y)
                 mapper.syncButtonMask(event.buttonState)
                 return true
@@ -259,6 +261,7 @@ class DesktopSurfaceView @JvmOverloads constructor(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 requestFocus()
+                listener?.onDesktopInteracted()
                 mapper.onAbsolutePointer(event.x, event.y)
                 if (isMouse) {
                     mapper.syncButtonMask(event.buttonState)

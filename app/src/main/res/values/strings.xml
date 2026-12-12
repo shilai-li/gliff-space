@@ -16,5 +16,11 @@
     <string name="empty_title">gliff-space for PICO</string>
     <string name="empty_subtitle">Stream a remote Hyprland desktop (gliff-server --headless) as a resizable spatial window.</string>
     <string name="capture_hint">Pointer captured — press Shift+Esc to release</string>
-    <string name="released_hint">Pointer released — click Capture or tap screen</string>
+    <string name="released_hint">Input released — click desktop to resume Super shortcuts</string>
+    <string name="key_capture_service_label">gliff-space Super Key Capture</string>
+    <string name="key_capture_service_description">Forwards hardware keyboard shortcuts (Super+Space, Super+Enter, Alt+Tab) to the remote Hyprland desktop while gliff-space is focused.</string>
+    <string name="keys_enable">Super Keys…</string>
+    <string name="keys_active">Super ✓</string>
+    <string name="keys_paused">Super Off</string>
+    <string name="keys_enable_hint">Enable "gliff-space Super Key Capture" in Accessibility so Super+Space / Super+Enter go to Hyprland</string>
 </resources>
