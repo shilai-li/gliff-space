@@ -14,7 +14,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.gliff.space.core.ConnectionState
 import com.gliff.space.core.HostProfile
@@ -24,7 +23,6 @@ import com.gliff.space.core.SessionTab
 import com.gliff.space.core.SessionTabListener
 import com.gliff.space.core.StreamGeometry
 import com.gliff.space.core.TransportType
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.gliff.space.databinding.ActivityMainBinding
 import com.gliff.space.input.ClipboardBridge
 import com.gliff.space.input.InputMapper
@@ -32,8 +30,12 @@ import com.gliff.space.input.InputSink
 import com.gliff.space.ui.ProfileEditorDialog
 import com.gliff.space.video.DesktopSurfaceView
 import com.gliff.space.video.H264SurfaceDecoder
+import com.gliff.space.video.SpatialWindowSizing
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.pico.spatial.ui.platform.resize.SpatialContainerUtils
+import com.pico.spatial.ui.platform.stub.SpatialLaunchActivity
 
-class MainActivity : AppCompatActivity(), SessionTabListener, DesktopSurfaceView.Listener {
+class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurfaceView.Listener {
 
     companion object {
         const val EXTRA_PROFILE_ID = "com.gliff.space.EXTRA_PROFILE_ID"
@@ -52,8 +54,12 @@ class MainActivity : AppCompatActivity(), SessionTabListener, DesktopSurfaceView
     private val tabs = ArrayList<SessionTab>()
     private var activeTab: SessionTab? = null
     private var surfaceReady = false
+    private var topBarCollapsed = false
+    private var lastObservedState: ConnectionState = ConnectionState.IDLE
+    private var lastAppliedWindowPx: Pair<Int, Int>? = null
     private var pendingKeyCallback: ((String) -> Unit)? = null
     private var hintHideRunnable: Runnable? = null
+    private var barAutoHideRunnable: Runnable? = null
 
     private val pickKeyLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -138,6 +144,12 @@ class MainActivity : AppCompatActivity(), SessionTabListener, DesktopSurfaceView
         binding.btnResolution.setOnClickListener {
             showResolutionMenu()
         }
+        binding.btnHideBar.setOnClickListener {
+            setTopBarCollapsed(true)
+        }
+        binding.btnShowBar.setOnClickListener {
+            setTopBarCollapsed(false)
+        }
 
         // If launched via "New Window" targeting a specific profile, or dev TCP extra, open it directly.
         val launchProfileId = intent.getStringExtra(EXTRA_PROFILE_ID)
@@ -170,6 +182,7 @@ class MainActivity : AppCompatActivity(), SessionTabListener, DesktopSurfaceView
     override fun onDestroy() {
         super.onDestroy()
         hintHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        barAutoHideRunnable?.let { mainHandler.removeCallbacks(it) }
         clipboardBridge.stop()
         tabs.forEach { it.disconnect() }
         tabs.clear()
@@ -389,8 +402,16 @@ class MainActivity : AppCompatActivity(), SessionTabListener, DesktopSurfaceView
 
     override fun onTabStateChanged(tab: SessionTab) {
         mainHandler.post {
-            if (tab === activeTab && tab.state == ConnectionState.CONNECTED) {
-                clipboardBridge.pushCurrentLocalText()
+            if (tab === activeTab) {
+                val prev = lastObservedState
+                lastObservedState = tab.state
+                if (tab.state == ConnectionState.CONNECTED && prev != ConnectionState.CONNECTED) {
+                    clipboardBridge.pushCurrentLocalText()
+                    scheduleTopBarAutoHide()
+                } else if (tab.state != ConnectionState.CONNECTED) {
+                    barAutoHideRunnable?.let { mainHandler.removeCallbacks(it) }
+                    topBarCollapsed = false
+                }
             }
             refreshUi()
         }
@@ -409,9 +430,54 @@ class MainActivity : AppCompatActivity(), SessionTabListener, DesktopSurfaceView
             mainHandler.post {
                 inputMapper.updateRemoteGeometry(geometry.logicalWidth, geometry.logicalHeight)
                 binding.desktopSurface.updateRemoteViewSize(geometry.viewWidth, geometry.viewHeight)
+                syncSpatialWindowToStream(tab, geometry)
                 refreshUi()
             }
         }
+    }
+
+    /**
+     * Programmatically resize the PICO OS 6.3 planar `WindowContainer` to match the remote
+     * computer's aspect ratio and logical size (`3072x1920 @ 2x` -> `1536x960 dp`) with zero
+     * black bars. Uses `streamWidth`/`streamHeight` with `scaleMilli` because `scaleMilli`
+     * folds in any server rate-ladder downscale (`stream / scale == constant logical desktop`).
+     */
+    private fun syncSpatialWindowToStream(tab: SessionTab, geometry: StreamGeometry) {
+        if (tab.profile.resolutionMode == ResolutionMode.FIT_WINDOW) return
+        val density = resources.displayMetrics.density
+        val targetPx = SpatialWindowSizing.resolvePx(
+            viewWidth = geometry.streamWidth,
+            viewHeight = geometry.streamHeight,
+            scaleMilli = geometry.scaleMilli,
+            density = density
+        )
+        if (lastAppliedWindowPx == targetPx) return
+        lastAppliedWindowPx = targetPx
+        val ok = runCatching {
+            SpatialContainerUtils.resizeCurrentWindowContainer(this, targetPx.first, targetPx.second)
+        }.getOrDefault(false)
+        android.util.Log.i(
+            "GliffWindow",
+            "resizeCurrentWindowContainer(${targetPx.first}x${targetPx.second}px, density=$density) -> $ok (stream=${geometry.streamWidth}x${geometry.streamHeight} view=${geometry.viewWidth}x${geometry.viewHeight} @ ${geometry.scaleMilli / 1000f}x)"
+        )
+    }
+
+    private fun setTopBarCollapsed(collapsed: Boolean) {
+        barAutoHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        topBarCollapsed = collapsed
+        refreshUi()
+    }
+
+    private fun scheduleTopBarAutoHide() {
+        barAutoHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            if (activeTab?.state == ConnectionState.CONNECTED) {
+                topBarCollapsed = true
+                refreshUi()
+            }
+        }
+        barAutoHideRunnable = r
+        mainHandler.postDelayed(r, 2000L)
     }
 
     override fun onTabVideoFrame(
@@ -426,23 +492,18 @@ class MainActivity : AppCompatActivity(), SessionTabListener, DesktopSurfaceView
         }
     }
 
-    private var loggedCursorPos = false
+    private var lastCursorLogMs = 0L
+    private var lastCursorVisible: Boolean? = null
+    private var lastCursorCoords: Pair<Double, Double>? = null
+    private var cursorUsesPhysicalCoords = false
 
     override fun onTabCursorChanged(tab: SessionTab) {
         if (tab === activeTab) {
             mainHandler.post {
                 val bmp = tab.cursorBitmap
                 binding.desktopSurface.applyRemoteCursor(bmp, tab.cursorHotX, tab.cursorHotY)
-                if (!tab.headless) {
-                    if (bmp != null) {
-                        binding.remoteCursorOverlay.setImageBitmap(bmp)
-                    } else {
-                        // Hyprland's ext-image-copy-capture cursor session frequently emits
-                        // transparent buffers; fall back to crisp arrow pointer per gliff docs.
-                        binding.remoteCursorOverlay.setImageResource(R.drawable.ic_cursor_arrow)
-                    }
-                } else {
-                    binding.remoteCursorOverlay.visibility = View.GONE
+                if (tab.headless) {
+                    binding.remoteCursorOverlay.hide()
                 }
             }
         }
@@ -451,38 +512,51 @@ class MainActivity : AppCompatActivity(), SessionTabListener, DesktopSurfaceView
     override fun onTabCursorMoved(tab: SessionTab, x: Double, y: Double, visible: Boolean) {
         if (tab === activeTab && !tab.headless) {
             mainHandler.post {
-                if (!loggedCursorPos) {
-                    loggedCursorPos = true
-                    android.util.Log.i(
-                        "GliffCursor",
-                        "First remote CursorPos x=$x y=$y visible=$visible view=${tab.geometry.viewWidth}x${tab.geometry.viewHeight} logical=${tab.geometry.logicalWidth}x${tab.geometry.logicalHeight}"
-                    )
+                val geom = tab.geometry
+                val logicalW = geom.logicalWidth.coerceAtLeast(1.0)
+                val logicalH = geom.logicalHeight.coerceAtLeast(1.0)
+                val viewW = geom.viewWidth.coerceAtLeast(1).toDouble()
+                val viewH = geom.viewHeight.coerceAtLeast(1).toDouble()
+
+                if (x > logicalW + 2.0 || y > logicalH + 2.0) {
+                    cursorUsesPhysicalCoords = true
                 }
-                if (!visible) {
-                    binding.remoteCursorOverlay.visibility = View.GONE
-                    return@post
-                }
+                val refW = if (cursorUsesPhysicalCoords) viewW else logicalW
+                val refH = if (cursorUsesPhysicalCoords) viewH else logicalH
+
+                val coords = x to y
+                val moved = lastCursorCoords != null && lastCursorCoords != coords
+                lastCursorCoords = coords
+                val inBounds = x >= 0.0 && y >= 0.0 && x <= refW && y <= refH
+
+                val shouldShow = inBounds && (visible || moved)
                 val surface = binding.desktopSurface
-                if (surface.width <= 0 || surface.height <= 0) return@post
-
-                val bmp = tab.cursorBitmap
-                if (bmp != null) {
-                    binding.remoteCursorOverlay.setImageBitmap(bmp)
-                } else {
-                    binding.remoteCursorOverlay.setImageResource(R.drawable.ic_cursor_arrow)
-                }
-
-                // Hyprland's ext_image_copy_capture_cursor_session_v1 reports output-relative
-                // logical coordinates (0..logicalWidth, 0..logicalHeight).
-                val refW = tab.geometry.logicalWidth.coerceAtLeast(1.0)
-                val refH = tab.geometry.logicalHeight.coerceAtLeast(1.0)
-                val hotX = if (bmp != null) tab.cursorHotX.toFloat() else (3f * resources.displayMetrics.density)
-                val hotY = if (bmp != null) tab.cursorHotY.toFloat() else (2f * resources.displayMetrics.density)
                 val sx = surface.x + ((x / refW) * surface.width).toFloat()
                 val sy = surface.y + ((y / refH) * surface.height).toFloat()
-                binding.remoteCursorOverlay.x = sx - hotX
-                binding.remoteCursorOverlay.y = sy - hotY
-                binding.remoteCursorOverlay.visibility = View.VISIBLE
+
+                val now = android.os.SystemClock.uptimeMillis()
+                if (lastCursorVisible != visible || now - lastCursorLogMs > 2000L) {
+                    lastCursorVisible = visible
+                    lastCursorLogMs = now
+                    android.util.Log.i(
+                        "GliffCursor",
+                        "CursorPos x=$x y=$y -> screen=($sx,$sy) visible=$visible show=$shouldShow bmp=${tab.cursorBitmap != null} surf=${surface.width}x${surface.height}"
+                    )
+                }
+
+                if (!shouldShow || surface.width <= 0 || surface.height <= 0) {
+                    binding.remoteCursorOverlay.hide()
+                    return@post
+                }
+
+                binding.remoteCursorOverlay.updateCursor(
+                    x = sx,
+                    y = sy,
+                    visible = true,
+                    bitmap = tab.cursorBitmap,
+                    hotX = tab.cursorHotX.toFloat(),
+                    hotY = tab.cursorHotY.toFloat()
+                )
             }
         }
     }
@@ -503,6 +577,10 @@ class MainActivity : AppCompatActivity(), SessionTabListener, DesktopSurfaceView
         val isConnected = tab?.state == ConnectionState.CONNECTED
         binding.btnCapture.visibility = if (isConnected) View.VISIBLE else View.GONE
         binding.btnResolution.visibility = if (isConnected) View.VISIBLE else View.GONE
+        binding.btnHideBar.visibility = if (isConnected) View.VISIBLE else View.GONE
+        val hideChrome = isConnected && topBarCollapsed
+        binding.topBar.visibility = if (hideChrome) View.GONE else View.VISIBLE
+        binding.btnShowBar.visibility = if (hideChrome) View.VISIBLE else View.GONE
         if (tab != null && tab.state == ConnectionState.CONNECTED) {
             binding.btnResolution.text = when (tab.profile.resolutionMode) {
                 ResolutionMode.FIT_WINDOW -> "Fit"

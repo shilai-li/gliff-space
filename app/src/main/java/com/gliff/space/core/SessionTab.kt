@@ -309,16 +309,26 @@ class SessionTab(
         if (width <= 0 || height <= 0 || bgra.size != width * height * 4) return null
         val pixels = IntArray(width * height)
         var nonTransparent = false
+        var firstPixel = 0
+        var uniform = true
         for (i in pixels.indices) {
             val off = i * 4
             val b = bgra[off].toInt() and 0xFF
             val g = bgra[off + 1].toInt() and 0xFF
             val r = bgra[off + 2].toInt() and 0xFF
             val a = bgra[off + 3].toInt() and 0xFF
+            val argb = (a shl 24) or (r shl 16) or (g shl 8) or b
             if (a > 0) nonTransparent = true
-            pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            if (i == 0) {
+                firstPixel = argb
+            } else if (argb != firstPixel) {
+                uniform = false
+            }
+            pixels[i] = argb
         }
-        if (!nonTransparent) return null
+        // Matches upstream gliff `has_visible_shape`: reject all-transparent AND uniform
+        // opaque-black buffers that Hyprland emits on cursor capture quirks.
+        if (!nonTransparent || uniform) return null
         return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
     }
 }

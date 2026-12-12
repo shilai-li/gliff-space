@@ -10,6 +10,7 @@
         android:required="false" />
 
     <application
+        android:name=".GliffApplication"
         android:allowBackup="false"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
@@ -31,17 +32,42 @@
             android:supportsPictureInPicture="false"
             android:windowSoftInputMode="adjustResize">
 
-            <layout
-                android:defaultHeight="800dp"
-                android:defaultWidth="1280dp"
-                android:gravity="center"
-                android:minHeight="320dp"
-                android:minWidth="480dp" />
-
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- PICO OS 6.3 Spatial Planar WindowContainer -->
+            <meta-data
+                android:name="pico.spatial.windowcontainer.id"
+                android:value="gliff_desktop" />
+            <!-- 1 = Planar -->
+            <meta-data
+                android:name="pico.spatial.windowcontainer.style"
+                android:value="1" />
+            <!-- Default 16:10 logical match (3072x1920 @ 2x); dynamically resized on StreamConfig -->
+            <meta-data
+                android:name="pico.spatial.windowcontainer.defaultsize"
+                android:value="1536x960" />
+            <meta-data
+                android:name="pico.spatial.windowcontainer.defaultsize.unit"
+                android:value="dp" />
+            <!-- 0 = Disable frosted glass panel chrome behind video -->
+            <meta-data
+                android:name="pico.spatial.windowcontainer.materialbackground"
+                android:value="0" />
+            <!-- 0 = System / programmatic resize enabled -->
+            <meta-data
+                android:name="pico.spatial.windowcontainer.resizetype"
+                android:value="0" />
+            <!-- 1 = Proportional scaling (maintains computer aspect ratio when dragging corners) -->
+            <meta-data
+                android:name="pico.spatial.windowcontainer.resizerestriction"
+                android:value="1" />
+            <!-- 1 = Auto-hide PICO system caption bar after 3 seconds -->
+            <meta-data
+                android:name="pico.spatial.windowcontainer.captionbar"
+                android:value="1" />
         </activity>
     </application>
 </manifest>

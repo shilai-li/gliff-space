@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
@@ -9,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "com.gliff.space"
-        minSdk = 29
+        minSdk = 35
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
@@ -40,6 +41,7 @@ android {
 
     buildFeatures {
         viewBinding = true
+        compose = true
     }
 
     sourceSets {
@@ -49,7 +51,22 @@ android {
     }
 }
 
+configurations.all {
+    resolutionStrategy {
+        exclude(group = "androidx.compose.ui", module = "ui")
+        exclude(group = "androidx.compose.ui", module = "ui-graphics")
+        exclude(group = "androidx.compose.ui", module = "ui-text")
+        exclude(group = "androidx.compose.foundation", module = "foundation")
+    }
+}
+
 dependencies {
+    implementation(platform("com.pico.spatial:bom:6.3.4"))
+    implementation("com.pico.spatial.core:core")
+    implementation("com.pico.spatial.ui:platform")
+    implementation("com.pico.spatial.ui:foundation")
+    implementation("com.pico.spatial.ui:design")
+
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

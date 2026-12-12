@@ -5,6 +5,7 @@ import android.view.MotionEvent
 import com.gliff.space.input.InputMapper
 import com.gliff.space.input.InputSink
 import com.gliff.space.video.H264SurfaceDecoder
+import com.gliff.space.video.SpatialWindowSizing
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -117,5 +118,18 @@ class InputMapperTest {
         assertTrue(sps != null && pps != null)
         assertArrayEquals(byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28), sps)
         assertArrayEquals(byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x68, 0xEE.toByte(), 0x3C), pps)
+    }
+
+    @Test
+    fun resolvesSpatialWindowDpMatchingComputerAspectRatio() {
+        // 3072x1920 @ 2.0x -> exact 1536x960 dp (16:10)
+        val (w1, h1) = SpatialWindowSizing.resolveDp(3072, 1920, 2000)
+        assertEquals(1536f, w1, 0.5f)
+        assertEquals(960f, h1, 0.5f)
+
+        // 3840x2160 @ 1.0x exceeds max width -> clamps to 2400x1350 preserving 16:9
+        val (w2, h2) = SpatialWindowSizing.resolveDp(3840, 2160, 1000)
+        assertEquals(2400f, w2, 0.5f)
+        assertEquals(1350f, h2, 0.5f)
     }
 }
