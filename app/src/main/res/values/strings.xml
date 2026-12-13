@@ -22,5 +22,7 @@
     <string name="keys_enable">Super Keys…</string>
     <string name="keys_active">Super ✓</string>
     <string name="keys_paused">Super Off</string>
+    <string name="audio_on">Audio ✓</string>
+    <string name="audio_muted">Muted</string>
     <string name="keys_enable_hint">Enable "gliff-space Super Key Capture" in Accessibility so Super+Space / Super+Enter go to Hyprland</string>
 </resources>

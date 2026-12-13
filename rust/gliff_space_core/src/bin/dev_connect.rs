@@ -154,6 +154,7 @@ fn main() -> Result<()> {
             SessionEvent::ClipboardText(text) => {
                 println!("[clipboard] remote text ({} bytes)", text.len());
             }
+            SessionEvent::AudioPcm(_) => {}
             SessionEvent::Stats { fps, mbit } => {
                 println!("[stats] {fps:.1} fps, {mbit:.2} Mbit/s");
             }

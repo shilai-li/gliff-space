@@ -18,6 +18,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import com.gliff.space.audio.HostAudioCoordinator
+import com.gliff.space.audio.PcmAudioPlayer
 import com.gliff.space.core.ConnectionState
 import com.gliff.space.core.HostProfile
 import com.gliff.space.core.HostProfileStore
@@ -53,6 +55,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private lateinit var binding: ActivityMainBinding
     private lateinit var profileStore: HostProfileStore
     private lateinit var decoder: H264SurfaceDecoder
+    private lateinit var audioPlayer: PcmAudioPlayer
     private lateinit var inputMapper: InputMapper
     private lateinit var clipboardBridge: ClipboardBridge
 
@@ -124,6 +127,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 activeTab?.sendRequestKeyframe()
             }
         )
+        audioPlayer = PcmAudioPlayer()
 
         inputMapper = InputMapper(object : InputSink {
             override fun sendKey(evdevCode: Int, pressed: Boolean) {
@@ -177,6 +181,15 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             keyCapturePaused = false
             updateKeyCaptureRegistration()
             binding.desktopSurface.togglePointerCapture()
+        }
+        binding.btnAudio.setOnClickListener {
+            val tab = activeTab ?: return@setOnClickListener
+            if (tab.audioEnabled) {
+                disableTabAudio(tab)
+            } else {
+                enableTabAudio(tab, claim = true)
+            }
+            refreshUi()
         }
         binding.btnKeys.setOnClickListener {
             if (!GliffKeyCaptureBridge.isServiceConnected) {
@@ -316,8 +329,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         hintHideRunnable?.let { mainHandler.removeCallbacks(it) }
         barAutoHideRunnable?.let { mainHandler.removeCallbacks(it) }
         clipboardBridge.stop()
-        tabs.forEach { it.disconnect() }
+        tabs.forEach { tab ->
+            HostAudioCoordinator.release(hostAudioKey(tab), tab.tabId)
+            tab.disconnect()
+        }
         tabs.clear()
+        audioPlayer.release()
         decoder.release()
     }
 
@@ -443,6 +460,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         }
         inputMapper.releaseAllHeldKeys()
         inputMapper.releaseAllButtons()
+        audioPlayer.stopAndClear()
         activeTab = tab
 
         if (tab != null) {
@@ -470,6 +488,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private fun closeTab(tab: SessionTab) {
         val idx = tabs.indexOf(tab)
         if (idx < 0) return
+        disableTabAudio(tab)
         tab.disconnect()
         tabs.removeAt(idx)
         if (activeTab === tab) {
@@ -538,10 +557,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 lastObservedState = tab.state
                 if (tab.state == ConnectionState.CONNECTED && prev != ConnectionState.CONNECTED) {
                     keyCapturePaused = false
+                    enableTabAudio(tab, claim = false)
                     clipboardBridge.pushCurrentLocalText()
                     binding.desktopSurface.requestFocus()
                     scheduleTopBarAutoHide()
                 } else if (tab.state != ConnectionState.CONNECTED) {
+                    disableTabAudio(tab)
                     barAutoHideRunnable?.let { mainHandler.removeCallbacks(it) }
                     topBarCollapsed = false
                 }
@@ -701,6 +722,49 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         }
     }
 
+    override fun onTabAudioPcm(tab: SessionTab, pcm: ByteArray) {
+        if (tab === activeTab && tab.audioEnabled) {
+            audioPlayer.enqueue(pcm)
+        }
+    }
+
+    private fun hostAudioKey(tab: SessionTab): String =
+        "${tab.profile.host.lowercase()}:${tab.profile.port}"
+
+    private fun enableTabAudio(tab: SessionTab, claim: Boolean) {
+        if (tab.profile.transportType != TransportType.SSH || tab.state != ConnectionState.CONNECTED) {
+            return
+        }
+        val key = hostAudioKey(tab)
+        val onRevoked: () -> Unit = {
+            mainHandler.post {
+                tab.setAudioEnabled(false)
+                if (tab === activeTab) {
+                    audioPlayer.stopAndClear()
+                    refreshUi()
+                }
+            }
+        }
+        val granted = if (claim) {
+            HostAudioCoordinator.claim(key, tab.tabId, onRevoked)
+            true
+        } else {
+            HostAudioCoordinator.tryAcquireIfUnowned(key, tab.tabId, onRevoked)
+        }
+        tab.setAudioEnabled(granted)
+        if (!granted && tab === activeTab) {
+            audioPlayer.stopAndClear()
+        }
+    }
+
+    private fun disableTabAudio(tab: SessionTab) {
+        HostAudioCoordinator.release(hostAudioKey(tab), tab.tabId)
+        tab.setAudioEnabled(false)
+        if (tab === activeTab) {
+            audioPlayer.stopAndClear()
+        }
+    }
+
     // --- UI Rendering ---
 
     private fun refreshUi() {
@@ -716,6 +780,15 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             else -> getString(R.string.keys_active)
         }
         binding.btnCapture.visibility = if (isConnected) View.VISIBLE else View.GONE
+        val showAudio = isConnected && tab?.profile?.transportType == TransportType.SSH
+        binding.btnAudio.visibility = if (showAudio) View.VISIBLE else View.GONE
+        if (showAudio && tab != null) {
+            binding.btnAudio.text = if (tab.audioEnabled) {
+                getString(R.string.audio_on)
+            } else {
+                getString(R.string.audio_muted)
+            }
+        }
         binding.btnResolution.visibility = if (isConnected) View.VISIBLE else View.GONE
         binding.btnHideBar.visibility = if (isConnected) View.VISIBLE else View.GONE
         val hideChrome = isConnected && topBarCollapsed

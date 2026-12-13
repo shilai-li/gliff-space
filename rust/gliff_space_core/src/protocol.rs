@@ -13,11 +13,14 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use crate::clipboard::TextClipboardEngine;
-use crate::transport::{self, TransportConfig};
+use crate::transport::{self, SshAudioSpawner, TransportConfig};
 
 const MAX_DECODE_SIDE: u32 = 4096;
 const MAX_CURSOR_SIDE: u32 = 1024;
 const MAX_CLIPBOARD_CHUNK: usize = gliff_proto::clipboard::CHUNK;
+/// 48 kHz * 2 channels * 2 bytes/sample = 192,000 B/s; 20 ms = 3,840 bytes (4-byte stereo frame aligned).
+const AUDIO_FRAME_BYTES: usize = 4;
+const AUDIO_READ_BUF_BYTES: usize = 3840;
 
 /// Configuration for a single client session.
 #[derive(Debug, Clone)]
@@ -74,6 +77,7 @@ pub enum SessionCommand {
         decoded_at_ms: u64,
     },
     ClipboardText(String),
+    SetAudioEnabled(bool),
     Disconnect,
 }
 
@@ -117,6 +121,8 @@ pub enum SessionEvent {
         visible: bool,
     },
     ClipboardText(String),
+    /// 48 kHz 16-bit little-endian stereo PCM chunk (length is always a multiple of 4 bytes).
+    AudioPcm(Bytes),
     Stats {
         fps: f32,
         mbit: f32,
@@ -161,7 +167,16 @@ pub async fn run_session(
         }
     }
 
-    if let Err(e) = run_protocol(connected.reader, connected.writer, cfg, cmd_rx, &event_tx).await {
+    if let Err(e) = run_protocol_with_audio(
+        connected.reader,
+        connected.writer,
+        cfg,
+        cmd_rx,
+        &event_tx,
+        connected.audio_spawner,
+    )
+    .await
+    {
         if let Some(proto_err) = e.downcast_ref::<ProtocolError>() {
             let _ = event_tx.send(SessionEvent::Error {
                 code: proto_err.code,
@@ -191,8 +206,23 @@ pub async fn run_protocol<R, W>(
     rd: R,
     wr: W,
     cfg: SessionConfig,
+    cmd_rx: UnboundedReceiver<SessionCommand>,
+    event_tx: &UnboundedSender<SessionEvent>,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    run_protocol_with_audio(rd, wr, cfg, cmd_rx, event_tx, None).await
+}
+
+async fn run_protocol_with_audio<R, W>(
+    rd: R,
+    wr: W,
+    cfg: SessionConfig,
     mut cmd_rx: UnboundedReceiver<SessionCommand>,
     event_tx: &UnboundedSender<SessionEvent>,
+    audio_spawner: Option<SshAudioSpawner>,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -333,6 +363,7 @@ where
     }
 
     let mut clipboard = TextClipboardEngine::default();
+    let mut audio_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut frames_since = 0u32;
     let mut bytes_since = 0u64;
     let mut last_stats = Instant::now();
@@ -517,7 +548,23 @@ where
                             let _ = out_tx.send((ClientMsg::from(msg), bytes));
                         }
                     }
+                    Some(SessionCommand::SetAudioEnabled(enabled)) => {
+                        if let Some(task) = audio_task.take() {
+                            task.abort();
+                        }
+                        if enabled {
+                            if let Some(spawner) = audio_spawner.clone() {
+                                let tx = event_tx.clone();
+                                audio_task = Some(tokio::spawn(async move {
+                                    run_audio_capture(spawner, tx).await;
+                                }));
+                            }
+                        }
+                    }
                     Some(SessionCommand::Disconnect) | None => {
+                        if let Some(task) = audio_task.take() {
+                            task.abort();
+                        }
                         let _ = out_tx.send((ClientMsg::Bye, Bytes::new()));
                         drop(out_tx);
                         let _ = tokio::time::timeout(
@@ -549,7 +596,84 @@ where
         }
     }
 
+    if let Some(task) = audio_task.take() {
+        task.abort();
+    }
     Ok(())
+}
+
+/// Keeps arbitrary byte chunks aligned to 4-byte stereo s16le PCM frames so channel
+/// order and sample byte boundaries are never corrupted across SSH read splits.
+#[derive(Default)]
+pub struct PcmFrameAligner {
+    rem: [u8; AUDIO_FRAME_BYTES],
+    rem_len: usize,
+}
+
+impl PcmFrameAligner {
+    pub fn push(&mut self, input: &[u8]) -> Option<Bytes> {
+        if input.is_empty() {
+            return None;
+        }
+        let total = self.rem_len + input.len();
+        let emit_len = total - (total % AUDIO_FRAME_BYTES);
+        if emit_len == 0 {
+            self.rem[self.rem_len..total].copy_from_slice(input);
+            self.rem_len = total;
+            return None;
+        }
+
+        let mut out = Vec::with_capacity(emit_len);
+        if self.rem_len > 0 {
+            out.extend_from_slice(&self.rem[..self.rem_len]);
+        }
+        let take_from_input = emit_len - self.rem_len;
+        out.extend_from_slice(&input[..take_from_input]);
+
+        let leftover = input.len() - take_from_input;
+        if leftover > 0 {
+            self.rem[..leftover].copy_from_slice(&input[take_from_input..]);
+        }
+        self.rem_len = leftover;
+        Some(Bytes::from(out))
+    }
+}
+
+async fn run_audio_capture(spawner: SshAudioSpawner, event_tx: UnboundedSender<SessionEvent>) {
+    use tokio::io::AsyncReadExt;
+
+    let mut stream = match spawner.open_pcm_stream().await {
+        Ok(s) => {
+            tracing::info!("SSH desktop audio capture started (48kHz s16le stereo)");
+            s
+        }
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "SSH audio capture unavailable");
+            return;
+        }
+    };
+
+    let mut buf = [0u8; AUDIO_READ_BUF_BYTES];
+    let mut aligner = PcmFrameAligner::default();
+    loop {
+        match stream.read(&mut buf).await {
+            Ok(0) => {
+                tracing::info!("SSH desktop audio capture ended");
+                break;
+            }
+            Ok(n) => {
+                if let Some(chunk) = aligner.push(&buf[..n]) {
+                    if event_tx.send(SessionEvent::AudioPcm(chunk)).is_err() {
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "SSH audio read error");
+                break;
+            }
+        }
+    }
 }
 
 fn validate_dimensions(width: u32, height: u32) -> Result<()> {
@@ -718,5 +842,20 @@ mod tests {
         cmd_tx.send(SessionCommand::Disconnect).unwrap();
         client.await.unwrap();
         server.await.unwrap();
+    }
+
+    #[test]
+    fn pcm_frame_aligner_preserves_4byte_stereo_boundaries() {
+        let mut aligner = PcmFrameAligner::default();
+        assert_eq!(aligner.push(&[1, 2]), None);
+        assert_eq!(aligner.push(&[3]), None);
+        assert_eq!(
+            aligner.push(&[4, 5, 6, 7, 8, 9]).as_deref(),
+            Some(&[1u8, 2, 3, 4, 5, 6, 7, 8][..])
+        );
+        assert_eq!(
+            aligner.push(&[10, 11, 12]).as_deref(),
+            Some(&[9u8, 10, 11, 12][..])
+        );
     }
 }

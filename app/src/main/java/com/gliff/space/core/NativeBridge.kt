@@ -27,6 +27,7 @@ interface SessionCallback {
     )
     fun onCursorPos(x: Double, y: Double, shapeId: Int, visible: Boolean)
     fun onClipboardText(text: String)
+    fun onAudioPcm(pcm: ByteArray)
     fun onStats(fps: Float, mbit: Float)
     fun onError(code: Int, message: String, fatal: Boolean)
     fun onClosed()
@@ -82,6 +83,7 @@ object NativeBridge {
     )
     external fun nativeSendRequestKeyframe(handle: Long)
     external fun nativeSendClipboardText(handle: Long, text: String)
+    external fun nativeSetAudioEnabled(handle: Long, enabled: Boolean)
     external fun nativeDisconnect(handle: Long)
     external fun nativeDestroy(handle: Long)
 }

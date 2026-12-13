@@ -231,6 +231,17 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) {
                 );
             }
         }
+        SessionEvent::AudioPcm(pcm) => {
+            if let Ok(jpcm) = env.byte_array_from_slice(&pcm) {
+                let _ = env.call_method(
+                    obj,
+                    "onAudioPcm",
+                    "([B)V",
+                    &[JValue::Object(&jpcm)],
+                );
+                let _ = env.delete_local_ref(jpcm);
+            }
+        }
         SessionEvent::Stats { fps, mbit } => {
             let _ = env.call_method(
                 obj,
@@ -479,6 +490,20 @@ pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeSendClipboar
     let text = get_string(&mut env, text);
     unsafe {
         with_handle(handle, |h| h.send(SessionCommand::ClipboardText(text)));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeSetAudioEnabled(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    enabled: jboolean,
+) {
+    unsafe {
+        with_handle(handle, |h| {
+            h.send(SessionCommand::SetAudioEnabled(enabled != 0));
+        });
     }
 }
 

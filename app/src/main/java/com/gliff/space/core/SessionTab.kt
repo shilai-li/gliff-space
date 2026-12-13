@@ -35,6 +35,7 @@ interface SessionTabListener {
     fun onTabCursorChanged(tab: SessionTab)
     fun onTabCursorMoved(tab: SessionTab, x: Double, y: Double, visible: Boolean)
     fun onTabClipboardText(tab: SessionTab, text: String)
+    fun onTabAudioPcm(tab: SessionTab, pcm: ByteArray)
 }
 
 /**
@@ -90,6 +91,10 @@ class SessionTab(
 
     @Volatile
     var cursorHotY: Int = 0
+        private set
+
+    @Volatile
+    var audioEnabled: Boolean = false
         private set
 
     private val handleLock = Any()
@@ -173,6 +178,12 @@ class SessionTab(
 
             override fun onClipboardText(text: String) {
                 listener.onTabClipboardText(this@SessionTab, text)
+            }
+
+            override fun onAudioPcm(pcm: ByteArray) {
+                if (audioEnabled) {
+                    listener.onTabAudioPcm(this@SessionTab, pcm)
+                }
             }
 
             override fun onStats(fps: Float, mbit: Float) {
@@ -281,7 +292,14 @@ class SessionTab(
         if (h != 0L) NativeBridge.nativeSendClipboardText(h, text)
     }
 
+    fun setAudioEnabled(enabled: Boolean) {
+        audioEnabled = enabled
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L) NativeBridge.nativeSetAudioEnabled(h, enabled)
+    }
+
     fun disconnect() {
+        audioEnabled = false
         val old = synchronized(handleLock) {
             val h = nativeHandle
             nativeHandle = 0L

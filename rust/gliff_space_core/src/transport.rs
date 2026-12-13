@@ -40,14 +40,89 @@ pub struct HostMonitorMode {
     pub scale: f32,
 }
 
-/// Active transport stream split into reader/writer halves plus a keepalive guard
-/// for the underlying SSH session (when using SSH).
+/// Handle for opening on-demand desktop audio capture channels on an active SSH session.
+#[derive(Clone)]
+pub struct SshAudioSpawner {
+    session: Arc<Handle<SshClientHandler>>,
+}
+
+impl SshAudioSpawner {
+    /// Open a new SSH exec channel that creates a dedicated PipeWire/PulseAudio virtual
+    /// output device (`PICO-Headset`), routes default audio to it, and streams 48 kHz
+    /// 16-bit little-endian stereo PCM from its monitor. Restores the previous default
+    /// sink and unloads the virtual sink automatically when the channel closes.
+    pub async fn open_pcm_stream(&self) -> Result<Box<dyn AsyncRead + Unpin + Send>> {
+        const AUDIO_CMD: &str = "sh -c '\
+            export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"; \
+            if command -v pactl >/dev/null 2>&1 && command -v parec >/dev/null 2>&1; then \
+                for m in $(pactl list short modules 2>/dev/null | awk \"/sink_name=gliff_space_audio/{print \\$1}\"); do \
+                    pactl unload-module \"$m\" 2>/dev/null || true; \
+                done; \
+                PREV=$(pactl get-default-sink 2>/dev/null || true); \
+                MOD=$(pactl load-module module-null-sink sink_name=gliff_space_audio sink_properties=device.description=PICO-Headset rate=48000 channels=2 2>/dev/null || true); \
+                if [ -n \"$MOD\" ]; then \
+                    PID=\"\"; \
+                    cleanup() { \
+                        [ -n \"$PID\" ] && kill \"$PID\" 2>/dev/null || true; \
+                        if [ -n \"$PREV\" ] && [ \"$PREV\" != \"gliff_space_audio\" ]; then \
+                            pactl set-default-sink \"$PREV\" 2>/dev/null || true; \
+                            for si in $(pactl list short sink-inputs 2>/dev/null | cut -f1); do \
+                                pactl move-sink-input \"$si\" \"$PREV\" 2>/dev/null || true; \
+                            done; \
+                        fi; \
+                        pactl unload-module \"$MOD\" 2>/dev/null || true; \
+                    }; \
+                    trap cleanup EXIT INT TERM HUP; \
+                    pactl set-sink-mute gliff_space_audio 0 2>/dev/null || true; \
+                    pactl set-sink-volume gliff_space_audio 100% 2>/dev/null || true; \
+                    pactl set-default-sink gliff_space_audio 2>/dev/null || true; \
+                    for si in $(pactl list short sink-inputs 2>/dev/null | cut -f1); do \
+                        pactl move-sink-input \"$si\" gliff_space_audio 2>/dev/null || true; \
+                    done; \
+                    parec --client-name=gliff-space-audio --stream-name=gliff-space-audio --device=gliff_space_audio.monitor --format=s16le --rate=48000 --channels=2 --latency-msec=20 & \
+                    PID=$!; \
+                    ( \
+                        i=0; \
+                        while [ \"$i\" -lt 15 ]; do \
+                            SO=$(pactl list source-outputs 2>/dev/null | awk -v pid=\"\\\"$PID\\\"\" \"/^Source Output #/{id=substr(\\$3,2)} /application.process.id = /{if (\\$3 == pid) {print id; exit}}\"); \
+                            if [ -n \"$SO\" ]; then \
+                                pactl move-source-output \"$SO\" gliff_space_audio.monitor 2>/dev/null || true; \
+                                break; \
+                            fi; \
+                            sleep 0.1; \
+                            i=$((i + 1)); \
+                        done; \
+                    ) & \
+                    wait \"$PID\"; \
+                else \
+                    exec parec --device=@DEFAULT_MONITOR@ --format=s16le --rate=48000 --channels=2 --latency-msec=20; \
+                fi; \
+            elif command -v pw-cat >/dev/null 2>&1; then \
+                exec pw-cat --record --raw --format=s16 --rate=48000 --channels=2 -P stream.capture.sink=true --latency=20ms -; \
+            else \
+                exit 127; \
+            fi'";
+
+        let channel = tokio::time::timeout(Duration::from_secs(5), self.session.channel_open_session())
+            .await
+            .context("timed out opening SSH audio channel")?
+            .context("failed to open SSH audio channel")?;
+        tokio::time::timeout(Duration::from_secs(5), channel.exec(true, AUDIO_CMD))
+            .await
+            .context("timed out starting remote audio capture")?
+            .context("failed to exec remote audio capture")?;
+        Ok(Box::new(channel.into_stream()))
+    }
+}
+
+/// Active transport stream split into reader/writer halves plus an optional SSH audio
+/// channel spawner (which also keeps the underlying SSH session alive).
 pub struct ConnectedTransport {
     pub reader: Box<dyn AsyncRead + Unpin + Send>,
     pub writer: Box<dyn AsyncWrite + Unpin + Send>,
     pub host_fingerprint: Option<String>,
     pub host_monitor: Option<HostMonitorMode>,
-    _ssh_guard: Option<Handle<SshClientHandler>>,
+    pub audio_spawner: Option<SshAudioSpawner>,
 }
 
 struct SshClientHandler {
@@ -155,7 +230,7 @@ async fn connect_tcp(addr: &str) -> Result<ConnectedTransport> {
         writer: Box::new(wr),
         host_fingerprint: None,
         host_monitor: None,
-        _ssh_guard: None,
+        audio_spawner: None,
     })
 }
 
@@ -276,7 +351,9 @@ async fn connect_ssh(
         writer: Box::new(wr),
         host_fingerprint: fingerprint,
         host_monitor,
-        _ssh_guard: Some(session),
+        audio_spawner: Some(SshAudioSpawner {
+            session: Arc::new(session),
+        }),
     })
 }
 
