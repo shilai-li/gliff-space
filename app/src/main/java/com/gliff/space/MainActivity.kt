@@ -26,6 +26,7 @@ import com.gliff.space.core.SessionTab
 import com.gliff.space.core.SessionTabListener
 import com.gliff.space.core.StreamGeometry
 import com.gliff.space.core.TransportType
+import com.gliff.space.core.WindowLaunchPlanner
 import com.gliff.space.databinding.ActivityMainBinding
 import com.gliff.space.input.ClipboardBridge
 import com.gliff.space.input.GliffKeyCaptureBridge
@@ -45,6 +46,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         const val EXTRA_PROFILE_ID = "com.gliff.space.EXTRA_PROFILE_ID"
         const val EXTRA_TCP_CONNECT = "com.gliff.space.EXTRA_TCP_CONNECT"
         const val EXTRA_RESOLUTION = "com.gliff.space.EXTRA_RESOLUTION"
+        const val EXTRA_FORCE_HEADLESS = "com.gliff.space.EXTRA_FORCE_HEADLESS"
         private const val HINT_DURATION_MS = 3200L
     }
 
@@ -169,7 +171,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             openProfileEditor(null)
         }
         binding.btnNewWindow.setOnClickListener {
-            spawnSpatialWindow(activeTab?.profile?.id)
+            spawnSpatialWindow(activeTab)
         }
         binding.btnCapture.setOnClickListener {
             keyCapturePaused = false
@@ -216,10 +218,16 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         // If launched via "New Window" targeting a specific profile, or dev TCP extra, open it directly.
         val launchProfileId = intent.getStringExtra(EXTRA_PROFILE_ID)
         val tcpConnect = intent.getStringExtra(EXTRA_TCP_CONNECT)
-        val extraRes = parseResolutionSpec(intent.getStringExtra(EXTRA_RESOLUTION))
+        val forceHeadless = intent.getBooleanExtra(EXTRA_FORCE_HEADLESS, false)
+        val extraRes = WindowLaunchPlanner.parseResolutionSpec(intent.getStringExtra(EXTRA_RESOLUTION))
         if (!launchProfileId.isNullOrEmpty()) {
-            profileStore.loadAll().find { it.id == launchProfileId }?.let { profile ->
-                openTab(profile, connectImmediately = true)
+            profileStore.loadAll().find { it.id == launchProfileId }?.let { stored ->
+                val (profile, hasOverrides) = WindowLaunchPlanner.applyLaunchOverrides(
+                    baseProfile = stored,
+                    forceHeadless = forceHeadless,
+                    resolutionOverride = extraRes
+                )
+                openTab(profile, connectImmediately = true, ephemeralOverrides = hasOverrides)
             }
         } else if (!tcpConnect.isNullOrBlank()) {
             val idx = tcpConnect.lastIndexOf(':')
@@ -235,7 +243,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 fixedHeight = extraRes?.second ?: HostProfile.DEFAULT_COMPUTER_HEIGHT,
                 fixedScale = extraRes?.third ?: HostProfile.DEFAULT_COMPUTER_SCALE
             )
-            openTab(ephemeral, connectImmediately = true)
+            openTab(ephemeral, connectImmediately = true, ephemeralOverrides = true)
         }
 
         refreshUi()
@@ -315,12 +323,22 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     // --- Multi-window spatial launch ---
 
-    private fun spawnSpatialWindow(profileId: String?) {
+    private fun spawnSpatialWindow(sourceTab: SessionTab?) {
+        val profile = sourceTab?.profile
+        val isSaved = profile != null && profileStore.loadAll().any { it.id == profile.id }
+        val plan = WindowLaunchPlanner.planNewWindow(
+            profile = profile,
+            isConnected = sourceTab?.state == ConnectionState.CONNECTED,
+            connectedHeadless = sourceTab?.headless == true,
+            isSavedProfile = isSaved,
+            sourceGeometry = sourceTab?.geometry
+        )
         val intent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
-            if (profileId != null) {
-                putExtra(EXTRA_PROFILE_ID, profileId)
-            }
+            plan.profileId?.let { putExtra(EXTRA_PROFILE_ID, it) }
+            plan.tcpEndpoint?.let { putExtra(EXTRA_TCP_CONNECT, it) }
+            if (plan.forceHeadless) putExtra(EXTRA_FORCE_HEADLESS, true)
+            plan.resolutionSpec?.let { putExtra(EXTRA_RESOLUTION, it) }
         }
         startActivity(intent)
     }
@@ -352,8 +370,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         ).show()
     }
 
-    private fun openTab(profile: HostProfile, connectImmediately: Boolean) {
-        val tab = SessionTab(profile, this)
+    private fun openTab(
+        profile: HostProfile,
+        connectImmediately: Boolean,
+        ephemeralOverrides: Boolean = false
+    ) {
+        val tab = SessionTab(profile, this, ephemeralOverrides = ephemeralOverrides)
         tabs.add(tab)
         selectTab(tab)
         if (connectImmediately) {
@@ -362,26 +384,14 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     }
 
     private fun connectTab(tab: SessionTab) {
-        val p = tab.profile
-        val (initW, initH, initScale) = when (p.resolutionMode) {
-            ResolutionMode.MATCH_COMPUTER -> {
-                if (p.transportType == TransportType.SSH) {
-                    // 0x0 tells gliff_space_core to auto-probe the host's primary Hyprland monitor over SSH
-                    Triple(0, 0, p.fixedScale)
-                } else {
-                    Triple(p.fixedWidth, p.fixedHeight, p.fixedScale)
-                }
-            }
-            ResolutionMode.CUSTOM -> Triple(p.fixedWidth, p.fixedHeight, p.fixedScale)
-            ResolutionMode.FIT_WINDOW -> {
-                val (w, h) = binding.desktopSurface.currentSurfaceSize()
-                Triple(
-                    if (w >= 64) w else 1920,
-                    if (h >= 64) h else 1080,
-                    binding.desktopSurface.currentDisplayScale()
-                )
-            }
-        }
+        val (surfW, surfH) = binding.desktopSurface.currentSurfaceSize()
+        val (initW, initH, initScale) = WindowLaunchPlanner.resolveInitialConnectGeometry(
+            profile = tab.profile,
+            ephemeralOverrides = tab.ephemeralOverrides,
+            surfaceWidth = surfW,
+            surfaceHeight = surfH,
+            surfaceScale = binding.desktopSurface.currentDisplayScale()
+        )
         tab.connect(initW, initH, initScale)
         refreshUi()
     }
@@ -389,6 +399,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private fun showResolutionMenu() {
         val tab = activeTab ?: return
         val presets = listOf(
+            "4K Ultrawide (3840×1600 @ 2×)" to Triple(3840, 1600, 2.0f),
+            "4K Ultrawide (3840×1600 @ 1.5×)" to Triple(3840, 1600, 1.5f),
+            "UWQHD Ultrawide (3440×1440 @ 1.5×)" to Triple(3440, 1440, 1.5f),
             "Computer Native (3072×1920 @ 2×)" to Triple(3072, 1920, 2.0f),
             "HiDPI 16:10 (2560×1600 @ 1.5×)" to Triple(2560, 1600, 1.5f),
             "Full HD (1920×1080 @ 1×)" to Triple(1920, 1080, 1.0f),
@@ -399,6 +412,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             .setTitle("Remote Display Resolution")
             .setItems(labels) { _, idx ->
                 val choice = presets[idx].second
+                lastAppliedWindowPx = null
                 if (choice == null) {
                     tab.profile = tab.profile.copy(resolutionMode = ResolutionMode.FIT_WINDOW)
                     val (w, h) = binding.desktopSurface.currentSurfaceSize()
@@ -414,28 +428,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                     )
                     tab.sendResize(choice.first, choice.second, choice.third)
                 }
-                if (profileStore.loadAll().any { it.id == tab.profile.id }) {
+                if (!tab.ephemeralOverrides && profileStore.loadAll().any { it.id == tab.profile.id }) {
                     profileStore.save(tab.profile)
                 }
                 refreshUi()
             }
             .show()
-    }
-
-    private fun parseResolutionSpec(spec: String?): Triple<Int, Int, Float>? {
-        if (spec.isNullOrBlank()) return null
-        val (dims, scaleStr) = if ('@' in spec) {
-            spec.substringBefore('@') to spec.substringAfter('@')
-        } else {
-            spec to "1.0"
-        }
-        val parts = dims.lowercase().split('x')
-        if (parts.size != 2) return null
-        val w = parts[0].toIntOrNull() ?: return null
-        val h = parts[1].toIntOrNull() ?: return null
-        val s = scaleStr.toFloatOrNull() ?: 1.0f
-        if (w < 64 || h < 64) return null
-        return Triple(w, h, s.coerceIn(0.5f, 4.0f))
     }
 
     private fun selectTab(tab: SessionTab?) {

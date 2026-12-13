@@ -10,8 +10,10 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.widget.doAfterTextChanged
 import com.gliff.space.R
 import com.gliff.space.core.HostProfile
+import com.gliff.space.core.RemoteCommandUtils
 import com.gliff.space.core.TransportType
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.util.UUID
@@ -37,6 +39,9 @@ class ProfileEditorDialog(
         val inputPort = view.findViewById<EditText>(R.id.inputPort)
         val sshFields = view.findViewById<LinearLayout>(R.id.sshFieldsContainer)
         val inputUsername = view.findViewById<EditText>(R.id.inputUsername)
+        val displayModeGroup = view.findViewById<RadioGroup>(R.id.displayModeGroup)
+        val radioModeMirror = view.findViewById<RadioButton>(R.id.radioModeMirror)
+        val radioModeHeadless = view.findViewById<RadioButton>(R.id.radioModeHeadless)
         val inputRemoteCommand = view.findViewById<EditText>(R.id.inputRemoteCommand)
         val inputPrivateKey = view.findViewById<EditText>(R.id.inputPrivateKey)
         val inputPassphrase = view.findViewById<EditText>(R.id.inputPassphrase)
@@ -45,6 +50,7 @@ class ProfileEditorDialog(
         val textFingerprint = view.findViewById<TextView>(R.id.textFingerprint)
 
         var currentFingerprint = existing?.hostKeyFingerprint ?: ""
+        var syncingDisplayMode = false
 
         if (existing != null) {
             inputName.setText(existing.name)
@@ -52,6 +58,11 @@ class ProfileEditorDialog(
             inputPort.setText(existing.port.toString())
             inputUsername.setText(existing.username)
             inputRemoteCommand.setText(existing.remoteCommand)
+            if (RemoteCommandUtils.isHeadless(existing.remoteCommand)) {
+                radioModeHeadless.isChecked = true
+            } else {
+                radioModeMirror.isChecked = true
+            }
             inputPrivateKey.setText(existing.privateKeyPem)
             inputPassphrase.setText(existing.passphrase)
             inputPassword.setText(existing.password)
@@ -70,6 +81,33 @@ class ProfileEditorDialog(
                     textFingerprint.text = "Host key pin cleared (will trust on next connect)"
                 }
             }
+        }
+
+        displayModeGroup.setOnCheckedChangeListener { _, checkedId ->
+            if (syncingDisplayMode) return@setOnCheckedChangeListener
+            syncingDisplayMode = true
+            val current = inputRemoteCommand.text.toString()
+            val updated = if (checkedId == R.id.radioModeHeadless) {
+                RemoteCommandUtils.toHeadless(current)
+            } else {
+                RemoteCommandUtils.toMirror(current)
+            }
+            if (updated != current) {
+                inputRemoteCommand.setText(updated)
+                inputRemoteCommand.setSelection(updated.length)
+            }
+            syncingDisplayMode = false
+        }
+
+        inputRemoteCommand.doAfterTextChanged { editable ->
+            if (syncingDisplayMode) return@doAfterTextChanged
+            syncingDisplayMode = true
+            val isHeadless = RemoteCommandUtils.isHeadless(editable?.toString().orEmpty())
+            val targetId = if (isHeadless) R.id.radioModeHeadless else R.id.radioModeMirror
+            if (displayModeGroup.checkedRadioButtonId != targetId) {
+                displayModeGroup.check(targetId)
+            }
+            syncingDisplayMode = false
         }
 
         transportGroup.setOnCheckedChangeListener { _, checkedId ->
@@ -106,6 +144,9 @@ class ProfileEditorDialog(
             val remoteCmd = inputRemoteCommand.text.toString().trim().ifEmpty {
                 HostProfile.DEFAULT_REMOTE_COMMAND
             }
+            val wasHeadless = existing != null && RemoteCommandUtils.isHeadless(existing.remoteCommand)
+            val isNowHeadless = RemoteCommandUtils.isHeadless(remoteCmd)
+            val modeChanged = existing != null && (wasHeadless != isNowHeadless)
             return HostProfile(
                 id = existing?.id ?: UUID.randomUUID().toString(),
                 name = inputName.text.toString().trim(),
@@ -118,7 +159,11 @@ class ProfileEditorDialog(
                 passphrase = inputPassphrase.text.toString(),
                 password = inputPassword.text.toString(),
                 hostKeyFingerprint = currentFingerprint,
-                resolutionMode = existing?.resolutionMode ?: com.gliff.space.core.ResolutionMode.MATCH_COMPUTER,
+                resolutionMode = if (modeChanged) {
+                    com.gliff.space.core.ResolutionMode.MATCH_COMPUTER
+                } else {
+                    existing?.resolutionMode ?: com.gliff.space.core.ResolutionMode.MATCH_COMPUTER
+                },
                 fixedWidth = existing?.fixedWidth ?: HostProfile.DEFAULT_COMPUTER_WIDTH,
                 fixedHeight = existing?.fixedHeight ?: HostProfile.DEFAULT_COMPUTER_HEIGHT,
                 fixedScale = existing?.fixedScale ?: HostProfile.DEFAULT_COMPUTER_SCALE

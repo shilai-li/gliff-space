@@ -289,9 +289,18 @@ async fn probe_remote_hyprland_monitor(
         .await
         .ok()?
         .ok()?;
+    const PROBE_CMD: &str = "sh -c 'if [ -z \"$HYPRLAND_INSTANCE_SIGNATURE\" ]; then \
+        d=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr\"; \
+        for p in $(ls -1t \"$d\" 2>/dev/null); do \
+            if [ -S \"$d/$p/.socket.sock\" ]; then \
+                export HYPRLAND_INSTANCE_SIGNATURE=\"$p\"; break; \
+            fi; \
+        done; \
+    fi; hyprctl monitors'";
+
     tokio::time::timeout(
         Duration::from_secs(2),
-        channel.exec(true, "hyprctl monitors"),
+        channel.exec(true, PROBE_CMD),
     )
     .await
     .ok()?

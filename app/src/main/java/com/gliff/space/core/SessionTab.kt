@@ -43,7 +43,8 @@ interface SessionTabListener {
  */
 class SessionTab(
     var profile: HostProfile,
-    private val listener: SessionTabListener
+    private val listener: SessionTabListener,
+    val ephemeralOverrides: Boolean = false
 ) {
     val tabId: String = UUID.randomUUID().toString()
 

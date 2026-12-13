@@ -81,11 +81,33 @@
                 android:inputType="textNoSuggestions"
                 android:singleLine="true" />
 
+            <RadioGroup
+                android:id="@+id/displayModeGroup"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <RadioButton
+                    android:id="@+id/radioModeMirror"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:checked="true"
+                    android:text="Mirror (--output auto)" />
+
+                <RadioButton
+                    android:id="@+id/radioModeHeadless"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:text="Headless (--headless)" />
+            </RadioGroup>
+
             <EditText
                 android:id="@+id/inputRemoteCommand"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="4dp"
                 android:fontFamily="monospace"
                 android:hint="Remote command (--output auto or --headless)"
                 android:inputType="textNoSuggestions"
