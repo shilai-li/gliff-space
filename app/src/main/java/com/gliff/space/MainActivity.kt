@@ -9,17 +9,11 @@ import android.provider.Settings
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.View
-import android.widget.Button
 import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.core.content.ContextCompat
 import com.gliff.space.audio.HostAudioCoordinator
 import com.gliff.space.audio.PcmAudioPlayer
 import com.gliff.space.core.ConnectionState
@@ -40,19 +34,20 @@ import com.gliff.space.input.GliffKeyCaptureBridge
 import com.gliff.space.input.InputMapper
 import com.gliff.space.input.InputSink
 import com.gliff.space.ui.ActiveBottomPanel
+import com.gliff.space.ui.ActiveSessionBannerUi
 import com.gliff.space.ui.ControlBarUiState
 import com.gliff.space.ui.HostEditorSheetState
+import com.gliff.space.ui.LaunchScreenFormatter
+import com.gliff.space.ui.LaunchScreenUiState
 import com.gliff.space.ui.ResolutionPreset
 import com.gliff.space.ui.ResolutionSheetUiState
 import com.gliff.space.ui.SpatialBottomSheetAugment
 import com.gliff.space.ui.SpatialControlAugment
+import com.gliff.space.ui.SpatialLaunchScreen
 import com.gliff.space.ui.TabChipUi
-import com.gliff.space.ui.rememberSpatialSystemAudioPlayer
 import com.gliff.space.video.DesktopSurfaceView
 import com.gliff.space.video.H264SurfaceDecoder
 import com.gliff.space.video.SpatialWindowSizing
-import com.pico.spatial.ui.platform.SpatialAudioEffectPlayer
-import com.pico.spatial.ui.platform.SpatialSoundEffect
 import com.pico.spatial.ui.platform.containers.openWindowContainer
 import com.pico.spatial.ui.platform.resize.SpatialContainerUtils
 import com.pico.spatial.ui.platform.stub.SpatialLaunchActivity
@@ -75,7 +70,6 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private lateinit var profileStore: HostProfileStore
     private lateinit var decoder: H264SurfaceDecoder
     private lateinit var audioPlayer: PcmAudioPlayer
-    private var mainWindowAudioPlayer: SpatialAudioEffectPlayer? = null
     private lateinit var inputMapper: InputMapper
     private lateinit var clipboardBridge: ClipboardBridge
 
@@ -86,6 +80,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private val reconnectRunnables = HashMap<String, Runnable>()
     private val reconnectLabels = HashMap<String, String>()
     private val controlBarState = mutableStateOf(ControlBarUiState())
+    private val launchScreenState = mutableStateOf(LaunchScreenUiState())
     private val activeBottomPanel = mutableStateOf(ActiveBottomPanel.NONE)
     private val resolutionSheetState = mutableStateOf(ResolutionSheetUiState())
     private val hostEditorSheetState = mutableStateOf(HostEditorSheetState())
@@ -206,20 +201,38 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         binding.desktopSurface.listener = this
         binding.desktopSurface.inputMapper = inputMapper
 
+        binding.launchComposeView.setViewCompositionStrategy(
+            ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
+        )
+        binding.launchComposeView.setContent {
+            SpatialLaunchScreen(
+                state = launchScreenState.value,
+                onAddHost = { openProfileEditor(null) },
+                onConnectHost = { profile ->
+                    val current = activeTab
+                    if (current != null &&
+                        current.profile.id == profile.id &&
+                        current.state != ConnectionState.CONNECTED
+                    ) {
+                        connectTab(current, fromAutoReconnect = false)
+                    } else {
+                        openTab(profile, connectImmediately = true)
+                    }
+                },
+                onEditHost = { profile -> openProfileEditor(profile) },
+                onReconnectActive = {
+                    activeTab?.let { connectTab(it, fromAutoReconnect = false) }
+                },
+                onEditActive = {
+                    activeTab?.let { openProfileEditor(it.profile) }
+                }
+            )
+        }
+
         binding.augmentComposeView.setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
         binding.augmentComposeView.setContent {
-            val hostAudioPlayer = rememberSpatialSystemAudioPlayer()
-            SideEffect { mainWindowAudioPlayer = hostAudioPlayer }
-            DisposableEffect(hostAudioPlayer) {
-                onDispose {
-                    if (mainWindowAudioPlayer === hostAudioPlayer) {
-                        mainWindowAudioPlayer = null
-                    }
-                }
-            }
-
             SpatialControlAugment(
                 state = controlBarState.value,
                 onSelectTab = { tabId ->
@@ -1101,121 +1114,28 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         )
 
         if (isConnected) {
-            binding.overlayPanel.visibility = View.GONE
+            binding.launchComposeView.visibility = View.GONE
             return
         }
 
-        binding.overlayPanel.visibility = View.VISIBLE
-        if (tab == null) {
-            binding.overlayTitle.text = getString(R.string.empty_title)
-            binding.overlayStatus.text = getString(R.string.empty_subtitle)
-            binding.btnPrimaryAction.text = getString(R.string.add_host)
-            binding.btnPrimaryAction.isEnabled = true
-            binding.btnPrimaryAction.isSoundEffectsEnabled = false
-            binding.btnPrimaryAction.setOnClickListener {
-                playSpatialClick()
-                openProfileEditor(null)
-            }
-            binding.btnSecondaryAction.visibility = View.GONE
-        } else {
-            binding.overlayTitle.text = tab.profile.displayLabel()
-            val statusDetail = if (reconnectBanner.isNotEmpty()) {
-                "${tab.profile.endpointSummary()}\n\n${tab.statusMessage}\n$reconnectBanner"
-            } else {
-                "${tab.profile.endpointSummary()}\n\n${tab.statusMessage}"
-            }
-            binding.overlayStatus.text = statusDetail
-            binding.btnPrimaryAction.text = if (tab.state == ConnectionState.CONNECTING) {
-                "Connecting…"
-            } else {
-                getString(R.string.reconnect)
-            }
-            binding.btnPrimaryAction.isEnabled = tab.state != ConnectionState.CONNECTING
-            binding.btnPrimaryAction.isSoundEffectsEnabled = false
-            binding.btnPrimaryAction.setOnClickListener {
-                playSpatialClick()
-                connectTab(tab, fromAutoReconnect = false)
-            }
-            binding.btnSecondaryAction.visibility = View.VISIBLE
-            binding.btnSecondaryAction.text = getString(R.string.edit_host)
-            binding.btnSecondaryAction.isSoundEffectsEnabled = false
-            binding.btnSecondaryAction.setOnClickListener {
-                playSpatialClick()
-                openProfileEditor(tab.profile)
-            }
+        binding.launchComposeView.visibility = View.VISIBLE
+        val activeSessionBanner = tab?.let {
+            ActiveSessionBannerUi(
+                profile = it.profile,
+                title = it.profile.displayLabel(),
+                endpoint = LaunchScreenFormatter.compactEndpoint(it.profile),
+                modeLabel = LaunchScreenFormatter.modeLabel(it.profile),
+                state = it.state,
+                statusBadge = LaunchScreenFormatter.statusBadge(it.state, reconnectBanner),
+                statusMessage = it.statusMessage,
+                reconnectBanner = reconnectBanner,
+                isConnecting = it.state == ConnectionState.CONNECTING
+            )
         }
-
-        rebuildSavedHostsList()
-    }
-
-    private fun rebuildSavedHostsList() {
-        val list = binding.savedHostsList
-        list.removeAllViews()
-        val profiles = profileStore.loadAll()
-        binding.savedHostsHeader.visibility = if (profiles.isEmpty()) View.GONE else View.VISIBLE
-
-        for (profile in profiles) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                setBackgroundResource(R.drawable.bg_tab_active)
-                val pad = (12 * resources.displayMetrics.density).toInt()
-                setPadding(pad, pad / 2, pad, pad / 2)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = (8 * resources.displayMetrics.density).toInt()
-                }
-            }
-
-            val info = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            info.addView(TextView(this).apply {
-                text = profile.displayLabel()
-                setTextColor(ContextCompat.getColor(context, R.color.text_primary))
-                textSize = 14f
-            })
-            info.addView(TextView(this).apply {
-                text = profile.endpointSummary()
-                setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
-                textSize = 11f
-            })
-            row.addView(info)
-
-            row.addView(Button(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-                text = getString(R.string.edit_host)
-                textSize = 12f
-                isSoundEffectsEnabled = false
-                setOnClickListener {
-                    playSpatialClick()
-                    openProfileEditor(profile)
-                }
-            })
-
-            row.addView(Button(this).apply {
-                text = getString(R.string.connect)
-                textSize = 12f
-                isSoundEffectsEnabled = false
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginStart = (6 * resources.displayMetrics.density).toInt() }
-                layoutParams = lp
-                setOnClickListener {
-                    playSpatialClick()
-                    openTab(profile, connectImmediately = true)
-                }
-            })
-
-            list.addView(row)
-        }
-    }
-
-    private fun playSpatialClick() {
-        mainWindowAudioPlayer?.playSystem(SpatialSoundEffect.OpClick)
+        launchScreenState.value = LaunchScreenUiState(
+            activeSession = activeSessionBanner,
+            savedHosts = profileStore.loadAll().map(LaunchScreenFormatter::toHostCard)
+        )
     }
 
     private fun showHint(text: String) {
