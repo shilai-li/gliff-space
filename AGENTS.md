@@ -2,7 +2,10 @@
 
 ## Project Overview
 
-**gliff-space** is an Android spatial remote-desktop client for `omacom/gliff` on **PICO OS 6.3 (PICO Space Pro)**, combining a pure-Rust `russh` + `gliff-proto` JNI core (`rust/gliff_space_core`) with a Kotlin Android + PICO Spatial SDK `6.3.4` app (`app/`).
+**gliff-space** is a spatial remote-desktop client for the official `omacom/gliff` (`gliff-server`), built **exclusively for PICO Space Pro (PICO OS 6.3+)**. It combines a pure-Rust `russh` + `gliff-proto` JNI core (`rust/gliff_space_core`) with a Kotlin Android + PICO Spatial SDK `6.3.4` app (`app/`).
+
+- **Supported Target:** **PICO Space Pro (PICO OS 6.3+)** only. Do **not** add fallback hacks for standard Android phones/tablets, older PICO OS versions, or other XR platforms.
+- **Linux Host Compatibility:** Keep the remote Omarchy / Hyprland host on the default official `gliff-server` package; all client optimizations belong in this repository (`app/` and `rust/gliff_space_core`).
 
 ---
 
@@ -24,16 +27,30 @@ Match native PICO OS 6.3 system Settings across all screens, dialogs, and floati
 
 ## Core Architecture & Constraints
 
-- **SDK Baseline:** `com.pico.spatial:bom:6.3.4`, `compileSdk = 35`, `minSdk = 35`, `targetSdk = 35`, ABI `arm64-v8a`, Gradle JDK 21 (`JAVA_HOME=/home/shilai_li/.local/share/mise/installs/java/21.0.2`).
-- **Display modes:**
+- **SDK Baseline (PICO Space Pro only):**
+  - `com.pico.spatial:bom:6.3.4`, `compileSdk = 35`, `minSdk = 35`, `targetSdk = 35`, ABI `arm64-v8a`, Gradle JDK 21 (`JAVA_HOME=/home/shilai_li/.local/share/mise/installs/java/21.0.2`).
+  - `app/build.gradle.kts` intentionally excludes upstream `androidx.compose.ui` (`ui`, `ui-graphics`, `ui-text`) and `androidx.compose.foundation` (`foundation`) so PICO SpatialUI's bundled Compose artifacts do not collide. Do not re-add conflicting upstream Compose dependencies.
+- **Display & Spatial Window Layout:**
   - Keep the host laptop's internal screen on/untouched.
-  - Mirror mode (`--output auto`) matches the host laptop screen; Headless mode (`--headless`) defaults to `3840×1600 @ 2.0×`.
-  - Planar `SpatialWindowSizing` respects PICO OS 6.3 bounds (`320×180 dp` to `2700×1800 dp`).
-- **Media & JNI:**
-  - Video frames and PCM audio cross JNI via zero-copy direct `ByteBuffer`s; audio runs on a dedicated `gliff-jni-audio` thread with buffer pooling in `PcmAudioPlayer`.
-  - Always send `FrameAck` synchronously after `onVideoFrame` returns (even if `H264SurfaceDecoder` dropped/skipped the frame while awaiting a keyframe) so `gliff-server`'s in-flight frame credit window never deadlocks; coalesce stale `MediaCodec` output buffers on throttled surfaces and reset `MediaCodec` after repeated input timeouts.
+  - Mirror mode (`--output auto`) matches the host laptop screen and uses a trap-guarded `SoftwareCursorGuard` (`hl.config({ cursor = { no_hardware_cursors = 1 } })` with fallback to `hyprctl keyword`) so Hyprland composites the authentic native cursor directly into the stream and restores the original setting on disconnect.
+  - Headless mode (`--headless`) defaults to `3840×1600 @ 2.0×`.
+  - Planar `SpatialWindowSizing` respects PICO OS 6.3 bounds (`320×180 dp` to `2700×1800 dp`); keep default 60 Hz refresh pacing to match stock `gliff-server`.
+  - Left/Right wing windows use dedicated `gliff_wing_left` and `gliff_wing_right` containers (`Placement.left` / `Placement.right` with `56.dp` spacing) and non-destructive `SpatialWindowSlotPlanner.peekRequestedSize(...)` (PICO invokes `WindowContainer` `properties` lambdas multiple times per `openWindowContainer()`). Hyprland wing alignment uses `hyprctl eval "hl.monitor(...)"` (Hyprland 0.57+ Lua config) with legacy `hyprctl keyword monitor` fallback.
+- **Media, SSH & JNI:**
+  - Video frames and PCM audio cross JNI via zero-copy direct `ByteBuffer`s; audio runs on a dedicated `gliff-jni-audio` thread with buffer pooling in `PcmAudioPlayer`, deduplicated across windows per host via `HostAudioCoordinator`.
+  - Prefer hardware-accelerated AES-GCM SSH ciphers (`aes128-gcm` / `aes256-gcm`) and Qualcomm `.low_latency` hardware decoders (`c2.qti.avc.decoder.low_latency`, plus `c2.qti.av1.decoder.low_latency` / `c2.qti.hevc.decoder.low_latency` readiness) on `URGENT_DISPLAY` priority threads.
+  - Always send `FrameAck` synchronously after `onVideoFrame` returns over the writer task's biased fast lane (even if `H264SurfaceDecoder` dropped/skipped the frame while awaiting a keyframe) so `gliff-server`'s in-flight frame credit window never deadlocks; coalesce stale `MediaCodec` output buffers on throttled surfaces and reset `MediaCodec` after repeated input timeouts.
 - **Security:**
   - Never commit SSH private keys, host IPs, usernames, or credentials. Saved host profiles in `HostProfileStore` are encrypted at rest with Android Keystore AES-256-GCM (`GLIFFENC1:`).
+
+---
+
+## Key Files
+
+- **Spatial App & UI:** `GliffApplication.kt` (wing containers), `MainActivity.kt`, `ui/SpatialControlAugment.kt` (Cloud Crystal bottom bar), `ui/ProfileEditorDialog.kt`, `design/index.html` (Stage 1 design spec).
+- **Video, Audio & Input:** `video/H264SurfaceDecoder.kt`, `video/DesktopSurfaceView.kt`, `video/SpatialWindowSizing.kt`, `audio/PcmAudioPlayer.kt`, `audio/HostAudioCoordinator.kt`, `input/{InputMapper,EvdevKeyMap,GliffKeyCaptureService,ClipboardBridge}.kt`.
+- **Session & Persistence:** `core/{NativeBridge,SessionTab,HostProfileStore,ReconnectPolicy,WindowLaunchPlanner,SpatialWindowSlotPlanner}.kt`.
+- **Rust Core (`rust/gliff_space_core/src/`):** `lib.rs`, `protocol.rs`, `transport.rs`, `jni_bridge.rs`, `clipboard.rs`.
 
 ---
 
@@ -42,4 +59,4 @@ Match native PICO OS 6.3 system Settings across all screens, dialogs, and floati
 1. Rust unit tests: `cd rust && cargo test --workspace`
 2. Rebuild Android native library (whenever Rust changes): `./scripts/build_rust.sh release`
 3. Android unit tests & debug APK: `JAVA_HOME=/home/shilai_li/.local/share/mise/installs/java/21.0.2 ./gradlew testDebugUnitTest assembleDebug`
-4. On-device check (when PICO headset is connected): `pico-cli app install app/build/outputs/apk/debug/app-debug.apk --replace --device <serial>`
+4. On-device check (when PICO Space Pro is connected): `pico-cli app install app/build/outputs/apk/debug/app-debug.apk --replace --device <serial>`
