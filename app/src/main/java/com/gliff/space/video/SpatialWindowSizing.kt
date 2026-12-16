@@ -5,13 +5,13 @@ import kotlin.math.roundToInt
 /**
  * Computes PICO OS 6.3 planar `WindowContainer` dimensions (in dp and px) that strictly preserve
  * the remote computer's display aspect ratio while staying within PICO's planar window bounds
- * (`320x180 dp` to `2400x1600 dp`).
+ * (`320x180 dp` to `2700x1800 dp`).
  */
 object SpatialWindowSizing {
     const val MIN_WIDTH_DP = 320f
     const val MIN_HEIGHT_DP = 180f
-    const val MAX_WIDTH_DP = 2400f
-    const val MAX_HEIGHT_DP = 1600f
+    const val MAX_WIDTH_DP = 2700f
+    const val MAX_HEIGHT_DP = 1800f
 
     fun resolveDp(viewWidth: Int, viewHeight: Int, scaleMilli: Int): Pair<Float, Float> {
         if (viewWidth <= 0 || viewHeight <= 0) {

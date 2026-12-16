@@ -1,14 +1,12 @@
 package com.gliff.space
 
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.KeyEvent
-import android.view.LayoutInflater
 import android.view.Surface
 import android.view.View
 import android.widget.Button
@@ -17,12 +15,15 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.content.ContextCompat
 import com.gliff.space.audio.HostAudioCoordinator
 import com.gliff.space.audio.PcmAudioPlayer
 import com.gliff.space.core.ConnectionState
 import com.gliff.space.core.HostProfile
 import com.gliff.space.core.HostProfileStore
+import com.gliff.space.core.ReconnectPolicy
 import com.gliff.space.core.ResolutionMode
 import com.gliff.space.core.SessionTab
 import com.gliff.space.core.SessionTabListener
@@ -34,13 +35,17 @@ import com.gliff.space.input.ClipboardBridge
 import com.gliff.space.input.GliffKeyCaptureBridge
 import com.gliff.space.input.InputMapper
 import com.gliff.space.input.InputSink
+import com.gliff.space.ui.ControlBarUiState
 import com.gliff.space.ui.ProfileEditorDialog
+import com.gliff.space.ui.SpatialControlAugment
+import com.gliff.space.ui.TabChipUi
 import com.gliff.space.video.DesktopSurfaceView
 import com.gliff.space.video.H264SurfaceDecoder
 import com.gliff.space.video.SpatialWindowSizing
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.pico.spatial.ui.platform.resize.SpatialContainerUtils
 import com.pico.spatial.ui.platform.stub.SpatialLaunchActivity
+import java.nio.ByteBuffer
 
 class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurfaceView.Listener {
 
@@ -61,9 +66,15 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val tabs = ArrayList<SessionTab>()
+    private val everConnectedTabs = HashSet<String>()
+    private val reconnectAttempts = HashMap<String, Int>()
+    private val reconnectRunnables = HashMap<String, Runnable>()
+    private val reconnectLabels = HashMap<String, String>()
+    private val controlBarState = mutableStateOf(ControlBarUiState())
     private var activeTab: SessionTab? = null
     private var surfaceReady = false
-    private var topBarCollapsed = false
+    private var barCollapsed = false
+    private var pointerCaptured = false
     private var activityResumed = false
     private var windowHasFocus = false
     private var keyCapturePaused = false
@@ -71,7 +82,6 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private var lastAppliedWindowPx: Pair<Int, Int>? = null
     private var pendingKeyCallback: ((String) -> Unit)? = null
     private var hintHideRunnable: Runnable? = null
-    private var barAutoHideRunnable: Runnable? = null
 
     private val keyCaptureTarget = object : GliffKeyCaptureBridge.Target {
         override fun onCapturedKeyEvent(
@@ -171,45 +181,35 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         binding.desktopSurface.listener = this
         binding.desktopSurface.inputMapper = inputMapper
 
-        binding.btnAddHost.setOnClickListener {
-            openProfileEditor(null)
+        binding.augmentComposeView.setViewCompositionStrategy(
+            ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
+        )
+        binding.augmentComposeView.setContent {
+            SpatialControlAugment(
+                state = controlBarState.value,
+                onSelectTab = { tabId ->
+                    tabs.find { it.tabId == tabId }?.let { selectTab(it) }
+                },
+                onCloseTab = { tabId ->
+                    tabs.find { it.tabId == tabId }?.let { closeTab(it) }
+                },
+                onResolutionClick = { showResolutionMenu() },
+                onKeysClick = { handleKeysToggle() },
+                onAudioClick = { handleAudioToggle() },
+                onCaptureClick = {
+                    keyCapturePaused = false
+                    updateKeyCaptureRegistration()
+                    binding.desktopSurface.togglePointerCapture()
+                },
+                onConfigClick = {
+                    activeTab?.let { openProfileEditor(it.profile) }
+                },
+                onAddHostClick = { openProfileEditor(null) },
+                onNewWindowClick = { spawnSpatialWindow(activeTab) },
+                onToggleCollapse = { setBarCollapsed(!barCollapsed) }
+            )
         }
-        binding.btnNewWindow.setOnClickListener {
-            spawnSpatialWindow(activeTab)
-        }
-        binding.btnCapture.setOnClickListener {
-            keyCapturePaused = false
-            updateKeyCaptureRegistration()
-            binding.desktopSurface.togglePointerCapture()
-        }
-        binding.btnAudio.setOnClickListener {
-            val tab = activeTab ?: return@setOnClickListener
-            if (tab.audioEnabled) {
-                disableTabAudio(tab)
-            } else {
-                enableTabAudio(tab, claim = true)
-            }
-            refreshUi()
-        }
-        binding.btnKeys.setOnClickListener {
-            if (!GliffKeyCaptureBridge.isServiceConnected) {
-                Toast.makeText(this, R.string.keys_enable_hint, Toast.LENGTH_LONG).show()
-                runCatching {
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }
-            } else {
-                keyCapturePaused = !keyCapturePaused
-                updateKeyCaptureRegistration()
-                refreshUi()
-                showHint(
-                    if (keyCapturePaused) {
-                        getString(R.string.released_hint)
-                    } else {
-                        "Super shortcuts active (Super+Space, Super+Enter) — Shift+Esc to release"
-                    }
-                )
-            }
-        }
+
         GliffKeyCaptureBridge.setServiceStateListener(object : GliffKeyCaptureBridge.ServiceStateListener {
             override fun onServiceConnectionChanged(connected: Boolean) {
                 mainHandler.post {
@@ -218,15 +218,6 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 }
             }
         })
-        binding.btnResolution.setOnClickListener {
-            showResolutionMenu()
-        }
-        binding.btnHideBar.setOnClickListener {
-            setTopBarCollapsed(true)
-        }
-        binding.btnShowBar.setOnClickListener {
-            setTopBarCollapsed(false)
-        }
 
         // If launched via "New Window" targeting a specific profile, or dev TCP extra, open it directly.
         val launchProfileId = intent.getStringExtra(EXTRA_PROFILE_ID)
@@ -327,15 +318,49 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         GliffKeyCaptureBridge.setActiveTarget(null)
         GliffKeyCaptureBridge.setServiceStateListener(null)
         hintHideRunnable?.let { mainHandler.removeCallbacks(it) }
-        barAutoHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        reconnectRunnables.values.forEach { mainHandler.removeCallbacks(it) }
+        reconnectRunnables.clear()
+        reconnectAttempts.clear()
+        reconnectLabels.clear()
+        everConnectedTabs.clear()
         clipboardBridge.stop()
         tabs.forEach { tab ->
             HostAudioCoordinator.release(hostAudioKey(tab), tab.tabId)
-            tab.disconnect()
+            tab.disconnect(userInitiated = true)
         }
         tabs.clear()
         audioPlayer.release()
         decoder.release()
+    }
+
+    private fun handleAudioToggle() {
+        val tab = activeTab ?: return
+        if (tab.audioEnabled) {
+            disableTabAudio(tab)
+        } else {
+            enableTabAudio(tab, claim = true)
+        }
+        refreshUi()
+    }
+
+    private fun handleKeysToggle() {
+        if (!GliffKeyCaptureBridge.isServiceConnected) {
+            Toast.makeText(this, R.string.keys_enable_hint, Toast.LENGTH_LONG).show()
+            runCatching {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        } else {
+            keyCapturePaused = !keyCapturePaused
+            updateKeyCaptureRegistration()
+            refreshUi()
+            showHint(
+                if (keyCapturePaused) {
+                    getString(R.string.released_hint)
+                } else {
+                    "Super shortcuts active (Super+Space, Super+Enter) — Shift+Esc to release"
+                }
+            )
+        }
     }
 
     // --- Multi-window spatial launch ---
@@ -373,9 +398,18 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             onSave = { saved, connectNow ->
                 profileStore.save(saved)
                 // Update any existing tabs referencing this profile
-                tabs.filter { it.profile.id == saved.id }.forEach { it.profile = saved }
+                tabs.filter { it.profile.id == saved.id }.forEach { tab ->
+                    tab.profile = saved
+                    cancelAutoReconnect(tab.tabId, resetAttempts = true)
+                }
                 if (connectNow) {
-                    openTab(saved, connectImmediately = true)
+                    val current = activeTab
+                    if (current != null && current.profile.id == saved.id) {
+                        lastAppliedWindowPx = null
+                        connectTab(current, fromAutoReconnect = false)
+                    } else {
+                        openTab(saved, connectImmediately = true)
+                    }
                 } else {
                     refreshUi()
                 }
@@ -400,7 +434,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         }
     }
 
-    private fun connectTab(tab: SessionTab) {
+    private fun connectTab(tab: SessionTab, fromAutoReconnect: Boolean = false) {
+        if (!fromAutoReconnect) {
+            cancelAutoReconnect(tab.tabId, resetAttempts = true)
+        } else {
+            reconnectLabels.remove(tab.tabId)
+        }
         val (surfW, surfH) = binding.desktopSurface.currentSurfaceSize()
         val (initW, initH, initScale) = WindowLaunchPlanner.resolveInitialConnectGeometry(
             profile = tab.profile,
@@ -411,6 +450,42 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         )
         tab.connect(initW, initH, initScale)
         refreshUi()
+    }
+
+    private fun cancelAutoReconnect(tabId: String, resetAttempts: Boolean) {
+        reconnectRunnables.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
+        reconnectLabels.remove(tabId)
+        if (resetAttempts) {
+            reconnectAttempts.remove(tabId)
+        }
+    }
+
+    private fun maybeScheduleAutoReconnect(tab: SessionTab) {
+        if (reconnectRunnables.containsKey(tab.tabId)) return
+        val attempt = reconnectAttempts[tab.tabId] ?: 0
+        val shouldRetry = ReconnectPolicy.shouldAutoReconnect(
+            wasEverConnected = everConnectedTabs.contains(tab.tabId),
+            state = tab.state,
+            userInitiatedDisconnect = tab.userInitiatedDisconnect,
+            lastErrorFatal = tab.lastErrorFatal,
+            statusMessage = tab.statusMessage,
+            attemptIndex = attempt
+        )
+        if (!shouldRetry) return
+
+        val delayMs = ReconnectPolicy.delayMsForAttempt(attempt)
+        reconnectAttempts[tab.tabId] = attempt + 1
+        val delaySec = (delayMs / 1000L).coerceAtLeast(1L)
+        reconnectLabels[tab.tabId] = "Reconnecting (${attempt + 1}/${ReconnectPolicy.MAX_ATTEMPTS}) in ${delaySec}s…"
+        val runnable = Runnable {
+            reconnectRunnables.remove(tab.tabId)
+            if (!tabs.contains(tab)) return@Runnable
+            if (tab.state == ConnectionState.ERROR || tab.state == ConnectionState.CLOSED) {
+                connectTab(tab, fromAutoReconnect = true)
+            }
+        }
+        reconnectRunnables[tab.tabId] = runnable
+        mainHandler.postDelayed(runnable, delayMs)
     }
 
     private fun showResolutionMenu() {
@@ -488,8 +563,10 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private fun closeTab(tab: SessionTab) {
         val idx = tabs.indexOf(tab)
         if (idx < 0) return
+        cancelAutoReconnect(tab.tabId, resetAttempts = true)
+        everConnectedTabs.remove(tab.tabId)
         disableTabAudio(tab)
-        tab.disconnect()
+        tab.disconnect(userInitiated = true)
         tabs.removeAt(idx)
         if (activeTab === tab) {
             val next = tabs.getOrNull(idx) ?: tabs.getOrNull(idx - 1)
@@ -530,11 +607,8 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     }
 
     override fun onPointerCaptureChanged(captured: Boolean) {
-        binding.btnCapture.text = if (captured) {
-            getString(R.string.release_mouse)
-        } else {
-            getString(R.string.capture_mouse)
-        }
+        pointerCaptured = captured
+        refreshUi()
         if (captured) {
             showHint(getString(R.string.capture_hint))
         }
@@ -552,6 +626,17 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     override fun onTabStateChanged(tab: SessionTab) {
         mainHandler.post {
+            when (tab.state) {
+                ConnectionState.CONNECTED -> {
+                    everConnectedTabs.add(tab.tabId)
+                    cancelAutoReconnect(tab.tabId, resetAttempts = true)
+                }
+                ConnectionState.ERROR, ConnectionState.CLOSED -> {
+                    maybeScheduleAutoReconnect(tab)
+                }
+                else -> {}
+            }
+
             if (tab === activeTab) {
                 val prev = lastObservedState
                 lastObservedState = tab.state
@@ -560,11 +645,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                     enableTabAudio(tab, claim = false)
                     clipboardBridge.pushCurrentLocalText()
                     binding.desktopSurface.requestFocus()
-                    scheduleTopBarAutoHide()
                 } else if (tab.state != ConnectionState.CONNECTED) {
                     disableTabAudio(tab)
-                    barAutoHideRunnable?.let { mainHandler.removeCallbacks(it) }
-                    topBarCollapsed = false
+                    barCollapsed = false
                 }
                 updateKeyCaptureRegistration()
             }
@@ -617,22 +700,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         )
     }
 
-    private fun setTopBarCollapsed(collapsed: Boolean) {
-        barAutoHideRunnable?.let { mainHandler.removeCallbacks(it) }
-        topBarCollapsed = collapsed
+    private fun setBarCollapsed(collapsed: Boolean) {
+        barCollapsed = collapsed
         refreshUi()
-    }
-
-    private fun scheduleTopBarAutoHide() {
-        barAutoHideRunnable?.let { mainHandler.removeCallbacks(it) }
-        val r = Runnable {
-            if (activeTab?.state == ConnectionState.CONNECTED) {
-                topBarCollapsed = true
-                refreshUi()
-            }
-        }
-        barAutoHideRunnable = r
-        mainHandler.postDelayed(r, 2000L)
     }
 
     override fun onTabVideoFrame(
@@ -640,10 +710,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         frameId: Long,
         ptsUs: Long,
         keyframe: Boolean,
-        data: ByteArray
-    ) {
-        if (tab === activeTab && surfaceReady) {
+        data: ByteBuffer
+    ): Boolean {
+        return if (tab === activeTab && surfaceReady) {
             decoder.decodeFrame(ptsUs, keyframe, data)
+        } else {
+            false
         }
     }
 
@@ -722,7 +794,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         }
     }
 
-    override fun onTabAudioPcm(tab: SessionTab, pcm: ByteArray) {
+    override fun onTabAudioPcm(tab: SessionTab, pcm: ByteBuffer) {
         if (tab === activeTab && tab.audioEnabled) {
             audioPlayer.enqueue(pcm)
         }
@@ -768,40 +840,61 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     // --- UI Rendering ---
 
     private fun refreshUi() {
-        rebuildTabStrip()
         val tab = activeTab
-
-        binding.statsText.text = tab?.statsSummary().orEmpty()
         val isConnected = tab?.state == ConnectionState.CONNECTED
-        binding.btnKeys.visibility = if (isConnected) View.VISIBLE else View.GONE
-        binding.btnKeys.text = when {
+        val showAudio = isConnected && tab?.profile?.transportType == TransportType.SSH
+        val keysLabel = when {
             !GliffKeyCaptureBridge.isServiceConnected -> getString(R.string.keys_enable)
             keyCapturePaused -> getString(R.string.keys_paused)
             else -> getString(R.string.keys_active)
         }
-        binding.btnCapture.visibility = if (isConnected) View.VISIBLE else View.GONE
-        val showAudio = isConnected && tab?.profile?.transportType == TransportType.SSH
-        binding.btnAudio.visibility = if (showAudio) View.VISIBLE else View.GONE
-        if (showAudio && tab != null) {
-            binding.btnAudio.text = if (tab.audioEnabled) {
-                getString(R.string.audio_on)
-            } else {
-                getString(R.string.audio_muted)
-            }
-        }
-        binding.btnResolution.visibility = if (isConnected) View.VISIBLE else View.GONE
-        binding.btnHideBar.visibility = if (isConnected) View.VISIBLE else View.GONE
-        val hideChrome = isConnected && topBarCollapsed
-        binding.topBar.visibility = if (hideChrome) View.GONE else View.VISIBLE
-        binding.btnShowBar.visibility = if (hideChrome) View.VISIBLE else View.GONE
-        if (tab != null && tab.state == ConnectionState.CONNECTED) {
-            binding.btnResolution.text = when (tab.profile.resolutionMode) {
+        val keysActive = GliffKeyCaptureBridge.isServiceConnected && !keyCapturePaused
+        val resolutionLabel = if (tab != null && isConnected) {
+            when (tab.profile.resolutionMode) {
                 ResolutionMode.FIT_WINDOW -> "Fit"
                 else -> "${tab.geometry.viewWidth}×${tab.geometry.viewHeight}"
             }
+        } else {
+            "Res"
         }
+        val audioEnabled = showAudio && tab?.audioEnabled == true
+        val audioLabel = if (audioEnabled) {
+            getString(R.string.audio_on)
+        } else {
+            getString(R.string.audio_muted)
+        }
+        val captureLabel = if (pointerCaptured) {
+            getString(R.string.release_mouse)
+        } else {
+            getString(R.string.capture_mouse)
+        }
+        val reconnectBanner = tab?.let { reconnectLabels[it.tabId] }.orEmpty()
 
-        if (tab != null && tab.state == ConnectionState.CONNECTED) {
+        controlBarState.value = ControlBarUiState(
+            tabs = tabs.map { t ->
+                TabChipUi(
+                    tabId = t.tabId,
+                    label = t.profile.displayLabel(),
+                    state = t.state,
+                    isActive = t === tab
+                )
+            },
+            hasActiveTab = tab != null,
+            statsSummary = tab?.statsSummary().orEmpty(),
+            reconnectingBanner = reconnectBanner,
+            isConnected = isConnected,
+            resolutionLabel = resolutionLabel,
+            keysLabel = keysLabel,
+            keysActive = keysActive,
+            showAudio = showAudio,
+            audioLabel = audioLabel,
+            audioEnabled = audioEnabled,
+            captureLabel = captureLabel,
+            pointerCaptured = pointerCaptured,
+            collapsed = barCollapsed
+        )
+
+        if (isConnected) {
             binding.overlayPanel.visibility = View.GONE
             return
         }
@@ -811,56 +904,30 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             binding.overlayTitle.text = getString(R.string.empty_title)
             binding.overlayStatus.text = getString(R.string.empty_subtitle)
             binding.btnPrimaryAction.text = getString(R.string.add_host)
+            binding.btnPrimaryAction.isEnabled = true
             binding.btnPrimaryAction.setOnClickListener { openProfileEditor(null) }
             binding.btnSecondaryAction.visibility = View.GONE
         } else {
             binding.overlayTitle.text = tab.profile.displayLabel()
-            binding.overlayStatus.text = "${tab.profile.endpointSummary()}\n\n${tab.statusMessage}"
+            val statusDetail = if (reconnectBanner.isNotEmpty()) {
+                "${tab.profile.endpointSummary()}\n\n${tab.statusMessage}\n$reconnectBanner"
+            } else {
+                "${tab.profile.endpointSummary()}\n\n${tab.statusMessage}"
+            }
+            binding.overlayStatus.text = statusDetail
             binding.btnPrimaryAction.text = if (tab.state == ConnectionState.CONNECTING) {
                 "Connecting…"
             } else {
                 getString(R.string.reconnect)
             }
             binding.btnPrimaryAction.isEnabled = tab.state != ConnectionState.CONNECTING
-            binding.btnPrimaryAction.setOnClickListener { connectTab(tab) }
+            binding.btnPrimaryAction.setOnClickListener { connectTab(tab, fromAutoReconnect = false) }
             binding.btnSecondaryAction.visibility = View.VISIBLE
             binding.btnSecondaryAction.text = getString(R.string.edit_host)
             binding.btnSecondaryAction.setOnClickListener { openProfileEditor(tab.profile) }
         }
 
         rebuildSavedHostsList()
-    }
-
-    private fun rebuildTabStrip() {
-        val container = binding.tabContainer
-        container.removeAllViews()
-        val inflater = LayoutInflater.from(this)
-
-        for (tab in tabs) {
-            val view = inflater.inflate(R.layout.item_tab, container, false)
-            val isActive = tab === activeTab
-            view.setBackgroundResource(
-                if (isActive) R.drawable.bg_tab_active else R.drawable.bg_tab_inactive
-            )
-
-            val dot = view.findViewById<View>(R.id.tabStatusDot)
-            val dotColor = when (tab.state) {
-                ConnectionState.CONNECTED -> R.color.status_connected
-                ConnectionState.CONNECTING -> R.color.status_connecting
-                ConnectionState.ERROR -> R.color.status_error
-                ConnectionState.IDLE, ConnectionState.CLOSED -> R.color.status_idle
-            }
-            dot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, dotColor))
-
-            val label = view.findViewById<TextView>(R.id.tabLabel)
-            label.text = tab.profile.displayLabel()
-
-            val close = view.findViewById<TextView>(R.id.tabClose)
-            close.setOnClickListener { closeTab(tab) }
-
-            view.setOnClickListener { selectTab(tab) }
-            container.addView(view)
-        }
     }
 
     private fun rebuildSavedHostsList() {

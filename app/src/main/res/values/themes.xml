@@ -1,12 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.GliffSpace" parent="Theme.Material3.Dark.NoActionBar">
+    <style name="Theme.GliffSpace" parent="Theme.Material3.Light.NoActionBar">
         <item name="colorPrimary">@color/accent</item>
-        <item name="colorOnPrimary">#0B1018</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">@color/accent_container</item>
+        <item name="colorOnPrimaryContainer">@color/on_accent_container</item>
+        <item name="colorSecondaryContainer">@color/accent_container</item>
+        <item name="colorOnSecondaryContainer">@color/on_accent_container</item>
         <item name="colorSurface">@color/bg_surface</item>
+        <item name="colorSurfaceContainerHigh">#FFFFFF</item>
         <item name="colorOnSurface">@color/text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/text_secondary</item>
+        <item name="colorOutline">@color/border_subtle</item>
         <item name="android:windowBackground">@color/bg_window</item>
-        <item name="android:statusBarColor">@color/bg_topbar</item>
+        <item name="android:statusBarColor">@color/bg_window</item>
         <item name="android:navigationBarColor">@color/bg_window</item>
     </style>
 </resources>

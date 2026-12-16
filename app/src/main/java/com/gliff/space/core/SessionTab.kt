@@ -1,6 +1,7 @@
 package com.gliff.space.core
 
 import android.graphics.Bitmap
+import java.nio.ByteBuffer
 import java.util.UUID
 
 enum class ConnectionState {
@@ -31,11 +32,11 @@ interface SessionTabListener {
     fun onTabStateChanged(tab: SessionTab)
     fun onTabHostKeyFingerprint(tab: SessionTab, fingerprint: String)
     fun onTabStreamConfig(tab: SessionTab, geometry: StreamGeometry)
-    fun onTabVideoFrame(tab: SessionTab, frameId: Long, ptsUs: Long, keyframe: Boolean, data: ByteArray)
+    fun onTabVideoFrame(tab: SessionTab, frameId: Long, ptsUs: Long, keyframe: Boolean, data: ByteBuffer): Boolean
     fun onTabCursorChanged(tab: SessionTab)
     fun onTabCursorMoved(tab: SessionTab, x: Double, y: Double, visible: Boolean)
     fun onTabClipboardText(tab: SessionTab, text: String)
-    fun onTabAudioPcm(tab: SessionTab, pcm: ByteArray)
+    fun onTabAudioPcm(tab: SessionTab, pcm: ByteBuffer)
 }
 
 /**
@@ -97,11 +98,26 @@ class SessionTab(
     var audioEnabled: Boolean = false
         private set
 
+    @Volatile
+    var lastErrorFatal: Boolean = false
+        private set
+
+    @Volatile
+    var lastErrorCode: Int = 0
+        private set
+
+    @Volatile
+    var userInitiatedDisconnect: Boolean = false
+        private set
+
     private val handleLock = Any()
     private var nativeHandle: Long = 0L
 
     fun connect(initWidth: Int, initHeight: Int, initScale: Float) {
-        disconnect()
+        disconnect(userInitiated = false)
+        userInitiatedDisconnect = false
+        lastErrorFatal = false
+        lastErrorCode = 0
         state = ConnectionState.CONNECTING
         statusMessage = "Connecting to ${profile.displayLabel()}…"
         listener.onTabStateChanged(this)
@@ -153,9 +169,9 @@ class SessionTab(
                 frameId: Long,
                 ptsUs: Long,
                 keyframe: Boolean,
-                data: ByteArray
-            ) {
-                listener.onTabVideoFrame(this@SessionTab, frameId, ptsUs, keyframe, data)
+                data: ByteBuffer
+            ): Boolean {
+                return listener.onTabVideoFrame(this@SessionTab, frameId, ptsUs, keyframe, data)
             }
 
             override fun onCursorShape(
@@ -180,7 +196,7 @@ class SessionTab(
                 listener.onTabClipboardText(this@SessionTab, text)
             }
 
-            override fun onAudioPcm(pcm: ByteArray) {
+            override fun onAudioPcm(pcm: ByteBuffer) {
                 if (audioEnabled) {
                     listener.onTabAudioPcm(this@SessionTab, pcm)
                 }
@@ -193,6 +209,8 @@ class SessionTab(
             }
 
             override fun onError(code: Int, message: String, fatal: Boolean) {
+                lastErrorCode = code
+                lastErrorFatal = fatal
                 state = ConnectionState.ERROR
                 statusMessage = if (code != 0) "Error $code: $message" else message
                 listener.onTabStateChanged(this@SessionTab)
@@ -298,7 +316,8 @@ class SessionTab(
         if (h != 0L) NativeBridge.nativeSetAudioEnabled(h, enabled)
     }
 
-    fun disconnect() {
+    fun disconnect(userInitiated: Boolean = true) {
+        userInitiatedDisconnect = userInitiated
         audioEnabled = false
         val old = synchronized(handleLock) {
             val h = nativeHandle

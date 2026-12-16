@@ -129,10 +129,10 @@ class InputMapperTest {
         assertEquals(1536f, w1, 0.5f)
         assertEquals(960f, h1, 0.5f)
 
-        // 3840x2160 @ 1.0x exceeds max width -> clamps to 2400x1350 preserving 16:9
+        // 3840x2160 @ 1.0x exceeds PICO OS 6.3 max width (2700dp) -> clamps to 2700x1518.75 preserving 16:9
         val (w2, h2) = SpatialWindowSizing.resolveDp(3840, 2160, 1000)
-        assertEquals(2400f, w2, 0.5f)
-        assertEquals(1350f, h2, 0.5f)
+        assertEquals(2700f, w2, 0.5f)
+        assertEquals(1518.75f, h2, 0.5f)
     }
 
     @Test

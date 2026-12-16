@@ -109,16 +109,21 @@ class H264SurfaceDecoder(
     }
 
     /**
-     * Submit an Annex B H.264 access unit into `MediaCodec`.
-     * Output rendering happens immediately on the dedicated `gliff-mc-out` drain thread.
+     * Submit an Annex B H.264 access unit from a direct [ByteBuffer] into `MediaCodec` with zero
+     * intermediate heap allocation. Output rendering happens immediately on `gliff-mc-out`.
+     *
+     * @return `true` if the frame was accepted into `MediaCodec`, `false` if dropped (in which
+     * case keyframe recovery is triggered and the caller should skip sending `FrameAck`).
      */
-    fun decodeFrame(ptsUs: Long, keyframe: Boolean, data: ByteArray) {
-        if (data.isEmpty()) return
+    fun decodeFrame(ptsUs: Long, keyframe: Boolean, data: ByteBuffer): Boolean {
+        val size = data.remaining()
+        if (size <= 0) return false
         var requestKey = false
+        var accepted = false
 
         synchronized(lock) {
-            val activeSurface = surface ?: return
-            if (configuredWidth <= 0 || configuredHeight <= 0) return
+            val activeSurface = surface ?: return false
+            if (configuredWidth <= 0 || configuredHeight <= 0) return false
 
             if (waitingForKeyframe) {
                 if (!keyframe) {
@@ -129,7 +134,7 @@ class H264SurfaceDecoder(
                     return@synchronized
                 }
                 if (codec == null) {
-                    val (sps, pps) = extractSpsPps(data)
+                    val (sps, pps) = extractSpsPps(copyBuffer(data))
                     initCodecLocked(configuredWidth, configuredHeight, sps, pps)
                 }
                 waitingForKeyframe = false
@@ -137,12 +142,12 @@ class H264SurfaceDecoder(
             }
 
             val decoder = codec ?: run {
-                val (sps, pps) = extractSpsPps(data)
+                val (sps, pps) = extractSpsPps(copyBuffer(data))
                 if (!initCodecLocked(configuredWidth, configuredHeight, sps, pps)) return@synchronized
                 codec ?: return@synchronized
             }
 
-            if (!activeSurface.isValid) return
+            if (!activeSurface.isValid) return false
 
             try {
                 val inputIndex = decoder.dequeueInputBuffer(INPUT_TIMEOUT_US)
@@ -150,21 +155,31 @@ class H264SurfaceDecoder(
                     val inputBuf = decoder.getInputBuffer(inputIndex)
                     if (inputBuf != null) {
                         inputBuf.clear()
-                        if (inputBuf.capacity() >= data.size) {
+                        if (inputBuf.capacity() >= size) {
+                            data.mark()
                             inputBuf.put(data)
+                            data.reset()
                             val nowNs = System.nanoTime()
                             lastQueuedNs.set(nowNs)
                             val flags = if (keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                             // Encode monotonic enqueue time in PTS so output thread can measure real decode ms
-                            decoder.queueInputBuffer(inputIndex, 0, data.size, nowNs / 1000L, flags)
+                            decoder.queueInputBuffer(inputIndex, 0, size, nowNs / 1000L, flags)
+                            accepted = true
                         } else {
-                            Log.w(TAG, "Frame ${data.size}B exceeds input buffer ${inputBuf.capacity()}B")
+                            Log.w(TAG, "Frame ${size}B exceeds input buffer ${inputBuf.capacity()}B")
                             decoder.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
+                            waitingForKeyframe = true
+                            keyframeRequested = true
                             requestKey = true
                         }
                     }
                 } else {
-                    Log.w(TAG, "MediaCodec input buffer busy; requesting keyframe recovery")
+                    Log.w(TAG, "MediaCodec input buffer busy; dropping frame and requesting keyframe recovery")
+                    waitingForKeyframe = true
+                    if (!keyframeRequested) {
+                        keyframeRequested = true
+                        requestKey = true
+                    }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "MediaCodec queue error; resetting and requesting keyframe", e)
@@ -178,6 +193,14 @@ class H264SurfaceDecoder(
         if (requestKey) {
             onNeedKeyframe()
         }
+        return accepted
+    }
+
+    private fun copyBuffer(buf: ByteBuffer): ByteArray {
+        val dup = buf.duplicate()
+        val out = ByteArray(dup.remaining())
+        dup.get(out)
+        return out
     }
 
     fun release() {
@@ -317,7 +340,7 @@ class H264SurfaceDecoder(
 
     companion object {
         private const val TAG = "H264SurfaceDecoder"
-        private const val INPUT_TIMEOUT_US = 8_000L
+        private const val INPUT_TIMEOUT_US = 16_000L
         private const val OUTPUT_TIMEOUT_US = 10_000L
 
         /**

@@ -245,13 +245,14 @@ class WindowLaunchPlannerTest {
         assertEquals(1920f, w2x, 0.5f)
         assertEquals(800f, h2x, 0.5f)
 
+        // 3840x1600 @ 1.5x -> exact unclamped 2560x1066.67 dp (fits inside PICO OS 6.3 2700x1800 dp cap)
         val (w1, h1) = SpatialWindowSizing.resolveDp(3840, 1600, 1500)
-        assertEquals(2400f, w1, 0.5f)
-        assertEquals(1000f, h1, 0.5f)
+        assertEquals(2560f, w1, 0.5f)
+        assertEquals(1066.67f, h1, 0.5f)
 
-        // gliff-server clean_mode(3840, 1600, 1.5) yields 3840x1596 so scale divides cleanly
+        // gliff-server clean_mode(3840, 1600, 1.5) yields 3840x1596 -> exact 2560x1064 dp
         val (w2, h2) = SpatialWindowSizing.resolveDp(3840, 1596, 1500)
-        assertEquals(2400f, w2, 0.5f)
-        assertEquals(997.5f, h2, 0.5f)
+        assertEquals(2560f, w2, 0.5f)
+        assertEquals(1064f, h2, 0.5f)
     }
 }

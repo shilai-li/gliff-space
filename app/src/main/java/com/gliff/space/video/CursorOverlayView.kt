@@ -6,14 +6,17 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
+import kotlin.math.ceil
+import kotlin.math.floor
 
 /**
  * Full-bleed transparent overlay that draws the remote cursor directly in `onDraw(Canvas)` above
- * `DesktopSurfaceView`. Avoids Android `SurfaceView` + `ImageView.translationX/Y` invalidation
- * quirks and guarantees a crisp high-contrast fallback arrow whenever Hyprland emits empty or
- * uniform cursor buffers.
+ * `DesktopSurfaceView`. Invalidates only the dirty union of old and new cursor bounds so cursor
+ * motion never triggers full-screen Canvas redraws.
  */
 class CursorOverlayView @JvmOverloads constructor(
     context: Context,
@@ -27,6 +30,10 @@ class CursorOverlayView @JvmOverloads constructor(
     private var cursorBitmap: Bitmap? = null
     private var hotX = 0f
     private var hotY = 0f
+    private val lastDrawnBounds = Rect()
+    private val dirtyBounds = Rect()
+    private val arrowBounds = RectF()
+    private var arrowPadPx = 6
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -58,6 +65,41 @@ class CursorOverlayView @JvmOverloads constructor(
         arrowPath.lineTo(8.4f * s, 13.8f * s)
         arrowPath.lineTo(15.2f * s, 13.8f * s)
         arrowPath.close()
+        arrowBounds.set(0f, 0f, 15.2f * s, 23.0f * s)
+        arrowPadPx = ceil(strokePaint.strokeWidth).toInt() + 4
+    }
+
+    private fun computeCurrentBounds(out: Rect) {
+        if (!cursorVisible) {
+            out.setEmpty()
+            return
+        }
+        val bmp = cursorBitmap
+        if (bmp != null && !bmp.isRecycled) {
+            val l = floor(cursorX - hotX).toInt() - 2
+            val t = floor(cursorY - hotY).toInt() - 2
+            out.set(l, t, l + bmp.width + 4, t + bmp.height + 4)
+        } else {
+            val l = floor(cursorX + arrowBounds.left).toInt() - arrowPadPx
+            val t = floor(cursorY + arrowBounds.top).toInt() - arrowPadPx
+            val r = ceil(cursorX + arrowBounds.right).toInt() + arrowPadPx
+            val b = ceil(cursorY + arrowBounds.bottom).toInt() + arrowPadPx
+            out.set(l, t, r, b)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun invalidateDirtyUnion() {
+        dirtyBounds.set(lastDrawnBounds)
+        val next = Rect()
+        computeCurrentBounds(next)
+        if (!next.isEmpty) {
+            if (dirtyBounds.isEmpty) dirtyBounds.set(next) else dirtyBounds.union(next)
+        }
+        lastDrawnBounds.set(next)
+        if (!dirtyBounds.isEmpty) {
+            invalidate(dirtyBounds.left, dirtyBounds.top, dirtyBounds.right, dirtyBounds.bottom)
+        }
     }
 
     fun updateCursor(
@@ -68,19 +110,28 @@ class CursorOverlayView @JvmOverloads constructor(
         hotX: Float,
         hotY: Float
     ) {
+        if (cursorVisible == visible &&
+            cursorX == x &&
+            cursorY == y &&
+            cursorBitmap === bitmap &&
+            this.hotX == hotX &&
+            this.hotY == hotY
+        ) {
+            return
+        }
         cursorX = x
         cursorY = y
         cursorVisible = visible
         cursorBitmap = bitmap
         this.hotX = hotX
         this.hotY = hotY
-        invalidate()
+        invalidateDirtyUnion()
     }
 
     fun hide() {
         if (cursorVisible) {
             cursorVisible = false
-            invalidate()
+            invalidateDirtyUnion()
         }
     }
 

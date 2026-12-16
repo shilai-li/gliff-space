@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
+import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -11,29 +12,44 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Low-latency 48 kHz 16-bit little-endian stereo PCM player backed by Android `AudioTrack`.
  *
- * Uses a bounded non-blocking queue and a dedicated `gliff-audio-out` writer thread so
- * `AudioTrack.write` never stalls the Rust JNI video/FrameAck callback thread, and drops
- * stale chunks if network jitter piles up > ~120 ms of audio.
+ * Uses a bounded non-blocking queue with recycled byte-array buffers and a dedicated
+ * `gliff-audio-out` writer thread so `AudioTrack.write` never stalls JNI callbacks or creates
+ * per-chunk GC churn, dropping stale chunks if network jitter piles up > ~120 ms of audio.
  */
 class PcmAudioPlayer {
+    private class PcmChunk(var data: ByteArray, var length: Int = 0)
+
     private val lock = Any()
-    private val queue = ArrayBlockingQueue<ByteArray>(MAX_QUEUED_CHUNKS)
+    private val queue = ArrayBlockingQueue<PcmChunk>(MAX_QUEUED_CHUNKS)
+    private val pool = ArrayBlockingQueue<PcmChunk>(MAX_QUEUED_CHUNKS + 4)
     private val running = AtomicBoolean(false)
     private var track: AudioTrack? = null
     private var writerThread: Thread? = null
 
-    fun enqueue(pcm: ByteArray) {
-        if (pcm.isEmpty()) return
+    fun enqueue(pcm: ByteBuffer) {
+        val len = pcm.remaining()
+        if (len <= 0) return
         ensureStarted()
-        if (!queue.offer(pcm)) {
-            // Drop oldest queued chunk to keep A/V latency tight
-            queue.poll()
-            queue.offer(pcm)
+
+        val chunk = borrowChunk(len)
+        val dup = pcm.duplicate()
+        dup.get(chunk.data, 0, len)
+        chunk.length = len
+
+        if (!queue.offer(chunk)) {
+            // Drop oldest queued chunk to keep A/V latency tight and recycle its buffer
+            queue.poll()?.let { recycleChunk(it) }
+            if (!queue.offer(chunk)) {
+                recycleChunk(chunk)
+            }
         }
     }
 
     fun stopAndClear() {
-        queue.clear()
+        while (true) {
+            val c = queue.poll() ?: break
+            recycleChunk(c)
+        }
         synchronized(lock) {
             stopLocked()
         }
@@ -41,6 +57,23 @@ class PcmAudioPlayer {
 
     fun release() {
         stopAndClear()
+        pool.clear()
+    }
+
+    private fun borrowChunk(minSize: Int): PcmChunk {
+        val recycled = pool.poll()
+        if (recycled != null) {
+            if (recycled.data.size < minSize) {
+                recycled.data = ByteArray(maxOf(minSize, CHUNK_20MS_BYTES))
+            }
+            return recycled
+        }
+        return PcmChunk(ByteArray(maxOf(minSize, CHUNK_20MS_BYTES)))
+    }
+
+    private fun recycleChunk(chunk: PcmChunk) {
+        chunk.length = 0
+        pool.offer(chunk)
     }
 
     private fun ensureStarted() {
@@ -97,13 +130,18 @@ class PcmAudioPlayer {
                         } catch (_: InterruptedException) {
                             break
                         } ?: continue
-                        if (!running.get()) break
-                        val written = try {
-                            created.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING)
-                        } catch (e: IllegalStateException) {
-                            Log.w(TAG, "AudioTrack write stopped: ${e.message}")
+                        if (!running.get()) {
+                            recycleChunk(chunk)
                             break
                         }
+                        val written = try {
+                            created.write(chunk.data, 0, chunk.length, AudioTrack.WRITE_BLOCKING)
+                        } catch (e: IllegalStateException) {
+                            Log.w(TAG, "AudioTrack write stopped: ${e.message}")
+                            recycleChunk(chunk)
+                            break
+                        }
+                        recycleChunk(chunk)
                         if (written < 0) {
                             Log.w(TAG, "AudioTrack write error: $written")
                             break

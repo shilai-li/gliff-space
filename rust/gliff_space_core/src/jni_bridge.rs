@@ -11,7 +11,7 @@ use jni::{JNIEnv, JavaVM};
 
 use crate::protocol::{SessionCommand, SessionConfig, SessionEvent};
 use crate::transport::TransportConfig;
-use crate::{spawn_session, SessionHandle};
+use crate::{spawn_session_with_audio, SessionHandle};
 
 static INIT_LOGGER: Once = Once::new();
 
@@ -57,15 +57,22 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
     let Ok(vm) = env.get_java_vm() else {
         return 0;
     };
-    let Ok(cb_ref) = env.new_global_ref(callback) else {
+    let Ok(cb_ref) = env.new_global_ref(&callback) else {
+        return 0;
+    };
+    let Ok(audio_cb_ref) = env.new_global_ref(&callback) else {
+        return 0;
+    };
+    let Ok(audio_vm) = env.get_java_vm() else {
         return 0;
     };
 
-    let (handle, mut event_rx) = spawn_session(cfg);
+    let (handle, mut event_rx, mut audio_rx) = spawn_session_with_audio(cfg);
     let ack_tx = handle.cmd_sender();
 
-    // Dedicated callback thread attaches to JVM once and dispatches SessionEvents cleanly.
-    // Sending FrameAck AFTER `onVideoFrame` returns keeps gliff-server paced to MediaCodec.
+    // Dedicated video/control JNI callback thread.
+    // Sending FrameAck ONLY when `onVideoFrame` accepts the frame keeps gliff-server
+    // accurately paced to MediaCodec without masking dropped frames.
     let _ = thread::Builder::new()
         .name("gliff-jni-cb".into())
         .spawn(move || {
@@ -77,28 +84,68 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
                     SessionEvent::VideoFrame { frame_id, .. } => Some(*frame_id),
                     _ => None,
                 };
-                dispatch_event(&mut env, &cb_ref, ev);
+                let accepted = dispatch_event(&mut env, &cb_ref, ev);
                 if env.exception_check().unwrap_or(false) {
                     let _ = env.exception_describe();
                     let _ = env.exception_clear();
                 }
-                if let Some(frame_id) = frame_id_to_ack {
-                    let _ = ack_tx.send(SessionCommand::FrameAck {
-                        frame_id,
-                        decoded_at_ms: crate::protocol::now_ms(),
-                    });
+                if accepted {
+                    if let Some(frame_id) = frame_id_to_ack {
+                        let _ = ack_tx.send(SessionCommand::FrameAck {
+                            frame_id,
+                            decoded_at_ms: crate::protocol::now_ms(),
+                        });
+                    }
                 }
             }
+            // Drop GlobalRef while thread is still attached to JVM (avoids detached-thread warning)
+            drop(cb_ref);
+        });
+
+    // Dedicated audio JNI callback thread so 50 Hz PCM chunks never contend with video FrameAcks.
+    let _ = thread::Builder::new()
+        .name("gliff-jni-audio".into())
+        .spawn(move || {
+            let Ok(mut env) = audio_vm.attach_current_thread() else {
+                return;
+            };
+            while let Some(pcm) = audio_rx.blocking_recv() {
+                dispatch_audio_pcm(&mut env, &audio_cb_ref, &pcm);
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_describe();
+                    let _ = env.exception_clear();
+                }
+            }
+            drop(audio_cb_ref);
         });
 
     Box::into_raw(Box::new(handle)) as jlong
 }
 
-fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) {
+fn dispatch_audio_pcm(env: &mut JNIEnv, cb: &GlobalRef, pcm: &[u8]) {
+    if pcm.is_empty() {
+        return;
+    }
+    let obj = cb.as_obj();
+    // SAFETY: `pcm` remains alive and immutable for the entire synchronous `onAudioPcm` call,
+    // during which Kotlin copies it into its pooled audio ring buffer.
+    if let Ok(jbuf) = unsafe { env.new_direct_byte_buffer(pcm.as_ptr() as *mut u8, pcm.len()) } {
+        let _ = env.call_method(
+            obj,
+            "onAudioPcm",
+            "(Ljava/nio/ByteBuffer;)V",
+            &[JValue::Object(&jbuf)],
+        );
+        let _ = env.delete_local_ref(jbuf);
+    }
+}
+
+fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) -> bool {
     let obj = cb.as_obj();
     match ev {
         SessionEvent::Connecting => {
             let _ = env.call_method(obj, "onConnecting", "()V", &[]);
+            true
         }
         SessionEvent::HostKeyFingerprint(fp) => {
             if let Ok(jfp) = env.new_string(fp) {
@@ -108,7 +155,9 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) {
                     "(Ljava/lang/String;)V",
                     &[JValue::Object(&jfp)],
                 );
+                let _ = env.delete_local_ref(jfp);
             }
+            true
         }
         SessionEvent::Connected {
             output_name,
@@ -128,7 +177,10 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) {
                         JValue::Object(&jpipe),
                     ],
                 );
+                let _ = env.delete_local_ref(jout);
+                let _ = env.delete_local_ref(jpipe);
             }
+            true
         }
         SessionEvent::StreamConfig {
             width,
@@ -156,6 +208,7 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) {
                 );
                 let _ = env.delete_local_ref(jextra);
             }
+            true
         }
         SessionEvent::VideoFrame {
             frame_id,
@@ -163,19 +216,32 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) {
             keyframe,
             data,
         } => {
-            if let Ok(jdata) = env.byte_array_from_slice(&data) {
-                let _ = env.call_method(
-                    obj,
-                    "onVideoFrame",
-                    "(JJZ[B)V",
-                    &[
-                        JValue::Long(frame_id as jlong),
-                        JValue::Long(pts_us as jlong),
-                        JValue::Bool(keyframe as u8),
-                        JValue::Object(&jdata),
-                    ],
-                );
-                let _ = env.delete_local_ref(jdata);
+            if data.is_empty() {
+                return false;
+            }
+            // SAFETY: `data` stays alive for the synchronous duration of `onVideoFrame`, which
+            // copies straight into MediaCodec's input ByteBuffer without allocating a Java ByteArray.
+            if let Ok(jbuf) =
+                unsafe { env.new_direct_byte_buffer(data.as_ptr() as *mut u8, data.len()) }
+            {
+                let accepted = env
+                    .call_method(
+                        obj,
+                        "onVideoFrame",
+                        "(JJZLjava/nio/ByteBuffer;)Z",
+                        &[
+                            JValue::Long(frame_id as jlong),
+                            JValue::Long(pts_us as jlong),
+                            JValue::Bool(keyframe as u8),
+                            JValue::Object(&jbuf),
+                        ],
+                    )
+                    .and_then(|v| v.z())
+                    .unwrap_or(false);
+                let _ = env.delete_local_ref(jbuf);
+                accepted
+            } else {
+                false
             }
         }
         SessionEvent::CursorShape {
@@ -202,6 +268,7 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) {
                 );
                 let _ = env.delete_local_ref(jbgra);
             }
+            true
         }
         SessionEvent::CursorPos {
             x,
@@ -220,6 +287,7 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) {
                     JValue::Bool(visible as u8),
                 ],
             );
+            true
         }
         SessionEvent::ClipboardText(text) => {
             if let Ok(jtext) = env.new_string(text) {
@@ -229,18 +297,13 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) {
                     "(Ljava/lang/String;)V",
                     &[JValue::Object(&jtext)],
                 );
+                let _ = env.delete_local_ref(jtext);
             }
+            true
         }
         SessionEvent::AudioPcm(pcm) => {
-            if let Ok(jpcm) = env.byte_array_from_slice(&pcm) {
-                let _ = env.call_method(
-                    obj,
-                    "onAudioPcm",
-                    "([B)V",
-                    &[JValue::Object(&jpcm)],
-                );
-                let _ = env.delete_local_ref(jpcm);
-            }
+            dispatch_audio_pcm(env, cb, &pcm);
+            true
         }
         SessionEvent::Stats { fps, mbit } => {
             let _ = env.call_method(
@@ -249,6 +312,7 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) {
                 "(FF)V",
                 &[JValue::Float(fps), JValue::Float(mbit)],
             );
+            true
         }
         SessionEvent::Error {
             code,
@@ -266,10 +330,13 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) {
                         JValue::Bool(fatal as u8),
                     ],
                 );
+                let _ = env.delete_local_ref(jmsg);
             }
+            true
         }
         SessionEvent::Closed => {
             let _ = env.call_method(obj, "onClosed", "()V", &[]);
+            true
         }
     }
 }

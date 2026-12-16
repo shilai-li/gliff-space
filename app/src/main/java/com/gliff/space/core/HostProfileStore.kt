@@ -1,10 +1,55 @@
 package com.gliff.space.core
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.KeyStore
+import java.util.Base64
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+internal object ProfileCrypto {
+    private const val PREFIX = "GLIFFENC1:"
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val IV_LENGTH_BYTES = 12
+    private const val TAG_LENGTH_BITS = 128
+
+    fun isEncrypted(raw: String): Boolean = raw.startsWith(PREFIX)
+
+    fun encrypt(plaintext: String, key: SecretKey): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        require(iv != null && iv.size == IV_LENGTH_BYTES) {
+            "Unexpected GCM IV size: ${iv?.size}"
+        }
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(iv.size + ciphertext.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
+        return PREFIX + Base64.getEncoder().encodeToString(combined)
+    }
+
+    fun decrypt(encoded: String, key: SecretKey): String {
+        require(isEncrypted(encoded)) { "Payload is not encrypted with $PREFIX" }
+        val raw = Base64.getDecoder().decode(encoded.substring(PREFIX.length).trim())
+        require(raw.size > IV_LENGTH_BYTES + (TAG_LENGTH_BITS / 8)) {
+            "Encrypted payload too short"
+        }
+        val iv = raw.copyOfRange(0, IV_LENGTH_BYTES)
+        val ciphertext = raw.copyOfRange(IV_LENGTH_BYTES, raw.size)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_LENGTH_BITS, iv))
+        return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+    }
+}
 
 enum class TransportType {
     SSH,
@@ -60,7 +105,8 @@ data class HostProfile(
 
 /**
  * Stores saved host profiles (including imported SSH private keys and TOFU host fingerprints)
- * in app-private internal storage.
+ * in app-private internal storage, encrypted at rest with an Android Keystore AES-256-GCM key.
+ * Transparently migrates legacy plaintext JSON files on first load.
  */
 class HostProfileStore(context: Context) {
     private val file = File(context.filesDir, "host_profiles.json")
@@ -69,8 +115,16 @@ class HostProfileStore(context: Context) {
     fun loadAll(): List<HostProfile> {
         if (!file.exists()) return emptyList()
         return runCatching {
-            val arr = JSONArray(file.readText())
-            buildList {
+            val raw = file.readText()
+            val wasEncrypted = ProfileCrypto.isEncrypted(raw)
+            val json = if (wasEncrypted) {
+                val key = getOrCreateKey() ?: error("Keystore key unavailable")
+                ProfileCrypto.decrypt(raw, key)
+            } else {
+                raw
+            }
+            val arr = JSONArray(json)
+            val profiles = buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
                     val type = runCatching {
@@ -106,6 +160,13 @@ class HostProfileStore(context: Context) {
                     )
                 }
             }
+            if (!wasEncrypted && profiles.isNotEmpty()) {
+                // Transparently upgrade legacy plaintext profiles to AES-256-GCM at rest.
+                runCatching { persist(profiles) }
+            }
+            profiles
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to load saved host profiles", err)
         }.getOrDefault(emptyList())
     }
 
@@ -160,8 +221,39 @@ class HostProfileStore(context: Context) {
                 .put("fixedScale", p.fixedScale.toDouble())
             arr.put(o)
         }
+        val plaintext = arr.toString(2)
+        val payload = getOrCreateKey()?.let { key ->
+            runCatching { ProfileCrypto.encrypt(plaintext, key) }
+                .onFailure { Log.w(TAG, "Profile encryption failed; falling back to app-private storage", it) }
+                .getOrNull()
+        } ?: plaintext
         val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(arr.toString(2))
+        tmp.writeText(payload)
         tmp.renameTo(file)
+    }
+
+    private fun getOrCreateKey(): SecretKey? = runCatching {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return@runCatching existing
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        gen.init(spec)
+        gen.generateKey()
+    }.onFailure { err ->
+        Log.w(TAG, "AndroidKeyStore unavailable for profile encryption", err)
+    }.getOrNull()
+
+    companion object {
+        private const val TAG = "HostProfileStore"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "gliff_space_profiles_v1"
     }
 }

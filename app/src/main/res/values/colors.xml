@@ -1,17 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg_window">#0E1116</color>
-    <color name="bg_topbar">#161B22</color>
-    <color name="bg_surface">#1C222B</color>
-    <color name="bg_tab_active">#263143</color>
-    <color name="bg_tab_inactive">#1B2028</color>
-    <color name="border_subtle">#2D3644</color>
-    <color name="accent">#7AA2F7</color>
-    <color name="accent_dim">#3D59A1</color>
-    <color name="text_primary">#E6EDF3</color>
-    <color name="text_secondary">#8B949E</color>
-    <color name="status_connected">#3FB950</color>
-    <color name="status_connecting">#D29922</color>
-    <color name="status_error">#F85149</color>
-    <color name="status_idle">#6E7681</color>
+    <!-- PICO OS 6.3 Cloud Crystal day-theme palette -->
+    <color name="bg_window">#EDF3FA</color>
+    <color name="bg_topbar">#E6F4F8FD</color>
+    <color name="bg_surface">#F7FAFF</color>
+    <color name="bg_tab_active">#E6FFFFFF</color>
+    <color name="bg_tab_inactive">#D9F7FAFF</color>
+    <color name="border_subtle">#C8D9EE</color>
+    <color name="accent">#3377FF</color>
+    <color name="accent_dim">#A6C4FF</color>
+    <color name="accent_container">#EBF2FF</color>
+    <color name="on_accent_container">#16366B</color>
+    <color name="text_primary">#111827</color>
+    <color name="text_secondary">#475569</color>
+    <color name="status_connected">#16A34A</color>
+    <color name="status_connecting">#D97706</color>
+    <color name="status_error">#EF4444</color>
+    <color name="status_idle">#64748B</color>
 </resources>

@@ -10,11 +10,16 @@ mod jni_bridge;
 
 use std::sync::OnceLock;
 
+use bytes::Bytes;
 use tokio::runtime::{Builder, Runtime};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{
+    channel, unbounded_channel, Receiver, UnboundedReceiver, UnboundedSender,
+};
 use tokio::task::JoinHandle;
 
-use crate::protocol::{run_session, SessionCommand, SessionConfig, SessionEvent};
+use crate::protocol::{
+    run_session, run_session_with_audio, SessionCommand, SessionConfig, SessionEvent,
+};
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 
@@ -66,4 +71,22 @@ pub fn spawn_session(cfg: SessionConfig) -> (SessionHandle, UnboundedReceiver<Se
         run_session(cfg, cmd_rx, event_tx).await;
     });
     (SessionHandle { cmd_tx, task }, event_rx)
+}
+
+/// Spawn a new session with a dedicated bounded audio PCM receiver so audio chunks
+/// never queue behind video frames or delay `FrameAck` pacing.
+pub fn spawn_session_with_audio(
+    cfg: SessionConfig,
+) -> (
+    SessionHandle,
+    UnboundedReceiver<SessionEvent>,
+    Receiver<Bytes>,
+) {
+    let (cmd_tx, cmd_rx) = unbounded_channel();
+    let (event_tx, event_rx) = unbounded_channel();
+    let (audio_tx, audio_rx) = channel(8);
+    let task = runtime().spawn(async move {
+        run_session_with_audio(cfg, cmd_rx, event_tx, Some(audio_tx)).await;
+    });
+    (SessionHandle { cmd_tx, task }, event_rx, audio_rx)
 }

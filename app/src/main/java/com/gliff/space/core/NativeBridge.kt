@@ -1,7 +1,9 @@
 package com.gliff.space.core
 
+import java.nio.ByteBuffer
+
 /**
- * Callbacks invoked by the Rust `gliff_space_core` JNI dispatcher thread.
+ * Callbacks invoked by the Rust `gliff_space_core` JNI dispatcher threads.
  */
 interface SessionCallback {
     fun onConnecting()
@@ -16,7 +18,7 @@ interface SessionCallback {
         fpsCap: Int,
         extradata: ByteArray
     )
-    fun onVideoFrame(frameId: Long, ptsUs: Long, keyframe: Boolean, data: ByteArray)
+    fun onVideoFrame(frameId: Long, ptsUs: Long, keyframe: Boolean, data: ByteBuffer): Boolean
     fun onCursorShape(
         id: Int,
         width: Int,
@@ -27,7 +29,7 @@ interface SessionCallback {
     )
     fun onCursorPos(x: Double, y: Double, shapeId: Int, visible: Boolean)
     fun onClipboardText(text: String)
-    fun onAudioPcm(pcm: ByteArray)
+    fun onAudioPcm(pcm: ByteBuffer)
     fun onStats(fps: Float, mbit: Float)
     fun onError(code: Int, message: String, fatal: Boolean)
     fun onClosed()

@@ -19,7 +19,7 @@
     <string name="released_hint">Input released — click desktop to resume Super shortcuts</string>
     <string name="key_capture_service_label">gliff-space Super Key Capture</string>
     <string name="key_capture_service_description">Forwards hardware keyboard shortcuts (Super+Space, Super+Enter, Alt+Tab) to the remote Hyprland desktop while gliff-space is focused.</string>
-    <string name="keys_enable">Super Keys…</string>
+    <string name="keys_enable">Super</string>
     <string name="keys_active">Super ✓</string>
     <string name="keys_paused">Super Off</string>
     <string name="audio_on">Audio ✓</string>

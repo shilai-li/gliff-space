@@ -10,7 +10,7 @@ use gliff_proto::{
 };
 use gliff_transport::Framed;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{unbounded_channel, Sender, UnboundedReceiver, UnboundedSender};
 
 use crate::clipboard::TextClipboardEngine;
 use crate::transport::{self, SshAudioSpawner, TransportConfig};
@@ -140,6 +140,15 @@ pub async fn run_session(
     cmd_rx: UnboundedReceiver<SessionCommand>,
     event_tx: UnboundedSender<SessionEvent>,
 ) {
+    run_session_with_audio(cfg, cmd_rx, event_tx, None).await;
+}
+
+pub async fn run_session_with_audio(
+    cfg: SessionConfig,
+    cmd_rx: UnboundedReceiver<SessionCommand>,
+    event_tx: UnboundedSender<SessionEvent>,
+    audio_tx: Option<Sender<Bytes>>,
+) {
     let _ = event_tx.send(SessionEvent::Connecting);
     let connected = match transport::connect(&cfg.transport).await {
         Ok(c) => c,
@@ -174,6 +183,7 @@ pub async fn run_session(
         cmd_rx,
         &event_tx,
         connected.audio_spawner,
+        audio_tx,
     )
     .await
     {
@@ -213,7 +223,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    run_protocol_with_audio(rd, wr, cfg, cmd_rx, event_tx, None).await
+    run_protocol_with_audio(rd, wr, cfg, cmd_rx, event_tx, None, None).await
 }
 
 async fn run_protocol_with_audio<R, W>(
@@ -223,6 +233,7 @@ async fn run_protocol_with_audio<R, W>(
     mut cmd_rx: UnboundedReceiver<SessionCommand>,
     event_tx: &UnboundedSender<SessionEvent>,
     audio_spawner: Option<SshAudioSpawner>,
+    audio_tx: Option<Sender<Bytes>>,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -555,8 +566,9 @@ where
                         if enabled {
                             if let Some(spawner) = audio_spawner.clone() {
                                 let tx = event_tx.clone();
+                                let dedicated_audio = audio_tx.clone();
                                 audio_task = Some(tokio::spawn(async move {
-                                    run_audio_capture(spawner, tx).await;
+                                    run_audio_capture(spawner, tx, dedicated_audio).await;
                                 }));
                             }
                         }
@@ -639,7 +651,11 @@ impl PcmFrameAligner {
     }
 }
 
-async fn run_audio_capture(spawner: SshAudioSpawner, event_tx: UnboundedSender<SessionEvent>) {
+async fn run_audio_capture(
+    spawner: SshAudioSpawner,
+    event_tx: UnboundedSender<SessionEvent>,
+    dedicated_audio: Option<Sender<Bytes>>,
+) {
     use tokio::io::AsyncReadExt;
 
     let mut stream = match spawner.open_pcm_stream().await {
@@ -663,7 +679,15 @@ async fn run_audio_capture(spawner: SshAudioSpawner, event_tx: UnboundedSender<S
             }
             Ok(n) => {
                 if let Some(chunk) = aligner.push(&buf[..n]) {
-                    if event_tx.send(SessionEvent::AudioPcm(chunk)).is_err() {
+                    if let Some(ref atx) = dedicated_audio {
+                        match atx.try_send(chunk) {
+                            Ok(()) => {}
+                            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                                // Drop stale chunk instead of stalling capture/video
+                            }
+                            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => break,
+                        }
+                    } else if event_tx.send(SessionEvent::AudioPcm(chunk)).is_err() {
                         break;
                     }
                 }

@@ -22,14 +22,14 @@
         android:elevation="8dp"
         android:importantForAccessibility="no" />
 
-    <!-- Empty / disconnected / host list panel -->
+    <!-- Empty / disconnected / host list panel (Cloud Crystal day theme) -->
     <ScrollView
         android:id="@+id/overlayPanel"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#E60E1116"
+        android:background="#E6EEF4FC"
         android:fillViewport="true"
-        android:paddingTop="48dp">
+        android:paddingTop="16dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -109,174 +109,13 @@
         </LinearLayout>
     </ScrollView>
 
-    <!-- Overlay top bar (auto-hides while streaming so 100% of window matches computer monitor) -->
-    <LinearLayout
-        android:id="@+id/topBar"
-        android:layout_width="match_parent"
-        android:layout_height="44dp"
-        android:layout_gravity="top"
-        android:background="#E6161B22"
-        android:elevation="10dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp">
-
-        <HorizontalScrollView
-            android:id="@+id/tabScroller"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:fillViewport="false"
-            android:scrollbars="none">
-
-            <LinearLayout
-                android:id="@+id/tabContainer"
-                android:layout_width="wrap_content"
-                android:layout_height="match_parent"
-                android:gravity="center_vertical"
-                android:orientation="horizontal" />
-        </HorizontalScrollView>
-
-        <TextView
-            android:id="@+id/statsText"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_marginEnd="8dp"
-            android:fontFamily="monospace"
-            android:singleLine="true"
-            android:textColor="@color/text_secondary"
-            android:textSize="11sp" />
-
-        <Button
-            android:id="@+id/btnResolution"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginEnd="4dp"
-            android:focusable="false"
-            android:minWidth="0dp"
-            android:paddingStart="10dp"
-            android:paddingTop="0dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="0dp"
-            android:text="Res"
-            android:textSize="12sp"
-            android:visibility="gone" />
-
-        <Button
-            android:id="@+id/btnKeys"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginEnd="4dp"
-            android:focusable="false"
-            android:minWidth="0dp"
-            android:paddingStart="10dp"
-            android:paddingTop="0dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="0dp"
-            android:text="@string/keys_enable"
-            android:textSize="12sp"
-            android:visibility="gone" />
-
-        <Button
-            android:id="@+id/btnAudio"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginEnd="4dp"
-            android:focusable="false"
-            android:minWidth="0dp"
-            android:paddingStart="10dp"
-            android:paddingTop="0dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="0dp"
-            android:text="@string/audio_on"
-            android:textSize="12sp"
-            android:visibility="gone" />
-
-        <Button
-            android:id="@+id/btnCapture"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginEnd="4dp"
-            android:focusable="false"
-            android:minWidth="0dp"
-            android:paddingStart="10dp"
-            android:paddingTop="0dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="0dp"
-            android:text="@string/capture_mouse"
-            android:textSize="12sp"
-            android:visibility="gone" />
-
-        <Button
-            android:id="@+id/btnAddHost"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginEnd="4dp"
-            android:focusable="false"
-            android:minWidth="0dp"
-            android:paddingStart="10dp"
-            android:paddingTop="0dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="0dp"
-            android:text="@string/add_host"
-            android:textSize="12sp" />
-
-        <Button
-            android:id="@+id/btnNewWindow"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginEnd="4dp"
-            android:focusable="false"
-            android:minWidth="0dp"
-            android:paddingStart="10dp"
-            android:paddingTop="0dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="0dp"
-            android:text="@string/new_window"
-            android:textSize="12sp" />
-
-        <Button
-            android:id="@+id/btnHideBar"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:focusable="false"
-            android:minWidth="0dp"
-            android:paddingStart="8dp"
-            android:paddingTop="0dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="0dp"
-            android:text="▲"
-            android:textSize="12sp"
-            android:visibility="gone" />
-    </LinearLayout>
-
-    <!-- Tiny floating button to reveal top bar when hidden during streaming -->
-    <TextView
-        android:id="@+id/btnShowBar"
-        android:layout_width="wrap_content"
-        android:layout_height="26dp"
-        android:layout_gravity="top|end"
-        android:layout_marginTop="6dp"
-        android:layout_marginEnd="8dp"
-        android:alpha="0.55"
-        android:background="@drawable/bg_tab_inactive"
-        android:elevation="10dp"
-        android:gravity="center"
-        android:paddingStart="10dp"
-        android:paddingEnd="10dp"
-        android:text="⋯"
-        android:textColor="@color/text_primary"
-        android:textSize="14sp"
-        android:visibility="gone" />
+    <!-- Hosts the floating PICO SpatialUI Augment control bar strictly outside the bottom edge -->
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/augmentComposeView"
+        android:layout_width="1dp"
+        android:layout_height="1dp"
+        android:focusable="false"
+        android:importantForAccessibility="no" />
 
     <!-- Floating capture / release hint banner -->
     <TextView
