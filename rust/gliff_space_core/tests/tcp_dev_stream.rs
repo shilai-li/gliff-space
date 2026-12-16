@@ -27,7 +27,7 @@ async fn tcp_connect_dev_stream_round_trip() {
         match hello {
             ClientMsg::Hello { version, caps, .. } => {
                 assert_eq!(version, PROTOCOL_VERSION);
-                assert_eq!(caps.codecs, vec![Codec::H264]);
+                assert_eq!(caps.codecs, vec![Codec::Av1, Codec::H265, Codec::H264]);
                 assert_eq!(caps.chroma, vec![ChromaMode::Single420]);
             }
             other => panic!("expected Hello, got {other:?}"),

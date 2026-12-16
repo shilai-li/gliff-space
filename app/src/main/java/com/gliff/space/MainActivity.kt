@@ -613,7 +613,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             binding.desktopSurface.applyRemoteCursor(tab.cursorBitmap, tab.cursorHotX, tab.cursorHotY)
 
             if (tab.state == ConnectionState.CONNECTED) {
-                decoder.resetForTabSwitch(geom.streamWidth, geom.streamHeight, geom.extradata)
+                decoder.resetForTabSwitch(geom.streamWidth, geom.streamHeight, geom.extradata, geom.codecMime)
                 if (tab.profile.resolutionMode == ResolutionMode.FIT_WINDOW) {
                     val (w, h) = binding.desktopSurface.currentSurfaceSize()
                     if (w >= 64 && h >= 64 && (w != geom.viewWidth || h != geom.viewHeight)) {
@@ -652,7 +652,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         activeTab?.let { tab ->
             if (tab.state == ConnectionState.CONNECTED) {
                 val geom = tab.geometry
-                decoder.onStreamConfig(geom.streamWidth, geom.streamHeight, geom.extradata)
+                decoder.onStreamConfig(geom.streamWidth, geom.streamHeight, geom.extradata, geom.codecMime)
                 if (tab.profile.resolutionMode == ResolutionMode.FIT_WINDOW && width >= 64 && height >= 64) {
                     tab.sendResize(width, height, scale)
                 }
@@ -732,7 +732,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     override fun onTabStreamConfig(tab: SessionTab, geometry: StreamGeometry) {
         if (tab === activeTab) {
-            decoder.onStreamConfig(geometry.streamWidth, geometry.streamHeight, geometry.extradata)
+            decoder.onStreamConfig(geometry.streamWidth, geometry.streamHeight, geometry.extradata, geometry.codecMime)
             mainHandler.post {
                 inputMapper.updateRemoteGeometry(geometry.logicalWidth, geometry.logicalHeight)
                 binding.desktopSurface.updateRemoteViewSize(geometry.viewWidth, geometry.viewHeight)

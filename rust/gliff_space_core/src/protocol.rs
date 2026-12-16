@@ -95,6 +95,7 @@ pub enum SessionEvent {
         server_pipeline: String,
     },
     StreamConfig {
+        codec: Codec,
         width: u32,
         height: u32,
         view_width: u32,
@@ -143,12 +144,13 @@ pub async fn run_session(
     cmd_rx: UnboundedReceiver<SessionCommand>,
     event_tx: UnboundedSender<SessionEvent>,
 ) {
-    run_session_with_audio(cfg, cmd_rx, event_tx, None).await;
+    run_session_with_audio(cfg, cmd_rx, None, event_tx, None).await;
 }
 
 pub async fn run_session_with_audio(
     cfg: SessionConfig,
     cmd_rx: UnboundedReceiver<SessionCommand>,
+    fast_ack_rx: Option<UnboundedReceiver<(u64, u64)>>,
     event_tx: UnboundedSender<SessionEvent>,
     audio_tx: Option<Sender<Bytes>>,
 ) {
@@ -184,6 +186,7 @@ pub async fn run_session_with_audio(
         connected.writer,
         cfg,
         cmd_rx,
+        fast_ack_rx,
         &event_tx,
         connected.audio_spawner,
         audio_tx,
@@ -226,14 +229,16 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    run_protocol_with_audio(rd, wr, cfg, cmd_rx, event_tx, None, None).await
+    run_protocol_with_audio(rd, wr, cfg, cmd_rx, None, event_tx, None, None).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_protocol_with_audio<R, W>(
     rd: R,
     wr: W,
     cfg: SessionConfig,
     mut cmd_rx: UnboundedReceiver<SessionCommand>,
+    fast_ack_rx: Option<UnboundedReceiver<(u64, u64)>>,
     event_tx: &UnboundedSender<SessionEvent>,
     audio_spawner: Option<SshAudioSpawner>,
     audio_tx: Option<Sender<Bytes>>,
@@ -245,10 +250,10 @@ where
     let mut reader = Framed::new(rd);
     let mut writer = Framed::new(wr);
 
-    // Phase 1 video: advertise Single420 + H264 so one MediaCodec Surface decoder
-    // handles the stream with minimal latency.
+    // Advertise AV1, H.265, and H.264 with Single420 so Qualcomm's dedicated `.low_latency`
+    // MediaCodec decoders handle whichever codec the host gliff-server negotiates.
     let caps = ClientCaps {
-        codecs: vec![Codec::H264],
+        codecs: vec![Codec::Av1, Codec::H265, Codec::H264],
         max_width: cfg.max_width.clamp(64, MAX_DECODE_SIDE),
         max_height: cfg.max_height.clamp(64, MAX_DECODE_SIDE),
         chroma: vec![ChromaMode::Single420],
@@ -307,8 +312,8 @@ where
                 fps_cap,
                 ..
             } if got_ack => {
-                if codec != Codec::H264 {
-                    bail!("unsupported server codec {codec:?}; expected H264");
+                if !matches!(codec, Codec::H264 | Codec::H265 | Codec::Av1) {
+                    bail!("unsupported server codec {codec:?}");
                 }
                 validate_dimensions(width, height)?;
                 let pipeline_label = pipeline.map_or("unknown", VideoPipeline::label).to_string();
@@ -318,6 +323,7 @@ where
                     server_pipeline: pipeline_label,
                 });
                 let _ = event_tx.send(SessionEvent::StreamConfig {
+                    codec,
                     width,
                     height,
                     view_width,
@@ -327,6 +333,7 @@ where
                     extradata,
                 });
                 tracing::info!(
+                    ?codec,
                     width,
                     height,
                     view_width,
@@ -348,14 +355,49 @@ where
         }
     };
 
-    // Dedicated writer task so reads never deadlock against writes.
+    // Dedicated writer task with a biased fast lane for `FrameAck` so frame acknowledgments
+    // leave over SSH immediately without waiting behind pointer motion or clipboard bursts.
     let (out_tx, mut out_rx) = unbounded_channel::<(ClientMsg, Bytes)>();
     let mut writer_task = tokio::spawn(async move {
-        while let Some((msg, payload)) = out_rx.recv().await {
-            if payload.is_empty() {
-                writer.write_msg(&msg).await?;
+        let mut fast_ack_rx = fast_ack_rx;
+        loop {
+            if let Some(ref mut ack_rx) = fast_ack_rx {
+                tokio::select! {
+                    biased;
+                    ack = ack_rx.recv() => {
+                        match ack {
+                            Some((frame_id, decoded_at_ms)) => {
+                                writer.write_msg(&ClientMsg::FrameAck { frame_id, decoded_at_ms }).await?;
+                            }
+                            None => {
+                                fast_ack_rx = None;
+                            }
+                        }
+                    }
+                    item = out_rx.recv() => {
+                        match item {
+                            Some((msg, payload)) => {
+                                if payload.is_empty() {
+                                    writer.write_msg(&msg).await?;
+                                } else {
+                                    writer.write_msg_with_payloads(&msg, &[&payload]).await?;
+                                }
+                            }
+                            None => break,
+                        }
+                    }
+                }
             } else {
-                writer.write_msg_with_payloads(&msg, &[&payload]).await?;
+                match out_rx.recv().await {
+                    Some((msg, payload)) => {
+                        if payload.is_empty() {
+                            writer.write_msg(&msg).await?;
+                        } else {
+                            writer.write_msg_with_payloads(&msg, &[&payload]).await?;
+                        }
+                    }
+                    None => break,
+                }
             }
         }
         Ok::<(), gliff_transport::Error>(())
@@ -463,11 +505,12 @@ where
                         fps_cap,
                         ..
                     } => {
-                        if codec != Codec::H264 {
+                        if !matches!(codec, Codec::H264 | Codec::H265 | Codec::Av1) {
                             bail!("server switched to unsupported codec {codec:?}");
                         }
                         validate_dimensions(width, height)?;
                         let _ = event_tx.send(SessionEvent::StreamConfig {
+                            codec,
                             width,
                             height,
                             view_width,
@@ -827,7 +870,7 @@ mod tests {
             match hello {
                 ClientMsg::Hello { version, caps, .. } => {
                     assert_eq!(version, PROTOCOL_VERSION);
-                    assert_eq!(caps.codecs, vec![Codec::H264]);
+                    assert_eq!(caps.codecs, vec![Codec::Av1, Codec::H265, Codec::H264]);
                     assert_eq!(caps.chroma, vec![ChromaMode::Single420]);
                 }
                 other => panic!("expected Hello, got {other:?}"),

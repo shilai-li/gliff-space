@@ -13,6 +13,7 @@ enum class ConnectionState {
 }
 
 data class StreamGeometry(
+    val codecMime: String = "video/avc",
     val streamWidth: Int = 1920,
     val streamHeight: Int = 1080,
     val viewWidth: Int = 1920,
@@ -149,6 +150,7 @@ class SessionTab(
             }
 
             override fun onStreamConfig(
+                codecMime: String,
                 width: Int,
                 height: Int,
                 viewWidth: Int,
@@ -158,6 +160,7 @@ class SessionTab(
                 extradata: ByteArray
             ) {
                 val geom = StreamGeometry(
+                    codecMime = codecMime,
                     streamWidth = width,
                     streamHeight = height,
                     viewWidth = viewWidth,
@@ -343,7 +346,12 @@ class SessionTab(
 
     fun statsSummary(): String {
         if (state != ConnectionState.CONNECTED) return ""
-        val pipe = if (serverPipeline.isNotEmpty()) "${serverPipeline.uppercase()}→HW" else "HW"
+        val codecTag = when (geometry.codecMime) {
+            "video/av01" -> "AV1"
+            "video/hevc" -> "HEVC"
+            else -> "H264"
+        }
+        val pipe = if (serverPipeline.isNotEmpty()) "${serverPipeline.uppercase()}→$codecTag" else codecTag
         return "${geometry.streamWidth}×${geometry.streamHeight} · %.0f fps · %.1f Mbps · %s".format(
             fps,
             mbit,

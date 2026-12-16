@@ -2,13 +2,15 @@
 //! - Production SSH exec (`russh`) running `gliff-server --stdio --headless`
 //! - Development TCP `--connect` mode for `gliff-server --listen`
 
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use russh::cipher;
 use russh::client::{self, AuthResult, Config as SshConfig, Handle, Handler};
 use russh::keys::{decode_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::ChannelId;
+use russh::{ChannelId, Preferred};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
@@ -424,11 +426,26 @@ async fn connect_ssh(
     let addr = format!("{host}:{port}");
     tracing::info!(%addr, %username, command = %remote_command, "connecting via SSH (russh)");
 
+    // Prefer hardware-accelerated AES-GCM (ARMv8 Crypto on Snapdragon XR2+ & AES-NI/VAES on host)
+    // ahead of software ChaCha20-Poly1305 to cut SSH encryption CPU & latency on high-bitrate video.
+    const FAST_CIPHERS: &[cipher::Name] = &[
+        cipher::AES_128_GCM,
+        cipher::AES_256_GCM,
+        cipher::CHACHA20_POLY1305,
+        cipher::AES_256_CTR,
+        cipher::AES_128_CTR,
+    ];
+    let preferred = Preferred {
+        cipher: Cow::Borrowed(FAST_CIPHERS),
+        ..Preferred::DEFAULT
+    };
+
     let ssh_config = SshConfig {
-        // Large channel window keeps H.264 bursts from stalling on SSH window updates.
-        window_size: 8 * 1024 * 1024,
+        // Large channel window keeps H.264/AV1 bursts from stalling on SSH window updates.
+        window_size: 16 * 1024 * 1024,
         maximum_packet_size: 32 * 1024,
         nodelay: true,
+        preferred,
         keepalive_interval: Some(Duration::from_secs(15)),
         keepalive_max: 3,
         inactivity_timeout: Some(Duration::from_secs(60)),

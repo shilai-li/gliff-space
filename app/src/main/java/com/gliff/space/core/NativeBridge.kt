@@ -10,6 +10,7 @@ interface SessionCallback {
     fun onHostKeyFingerprint(fingerprint: String)
     fun onConnected(outputName: String, headless: Boolean, serverPipeline: String)
     fun onStreamConfig(
+        codecMime: String,
         width: Int,
         height: Int,
         viewWidth: Int,

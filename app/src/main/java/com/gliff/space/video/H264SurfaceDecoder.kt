@@ -1,8 +1,10 @@
 package com.gliff.space.video
 
 import android.media.MediaCodec
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.Process
 import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
@@ -29,6 +31,7 @@ class H264SurfaceDecoder(
     private var drainThread: Thread? = null
     private val drainRunning = AtomicBoolean(false)
 
+    private var configuredMime: String = MediaFormat.MIMETYPE_VIDEO_AVC
     private var configuredWidth: Int = 0
     private var configuredHeight: Int = 0
     private var waitingForKeyframe: Boolean = true
@@ -48,7 +51,7 @@ class H264SurfaceDecoder(
             lastKeyframeRequestNs = 0L
             consecutiveInputTimeouts = 0
             if (newSurface != null && configuredWidth > 0 && configuredHeight > 0) {
-                initCodecLocked(configuredWidth, configuredHeight, null, null)
+                initCodecLocked(configuredMime, configuredWidth, configuredHeight, null, null)
                 lastKeyframeRequestNs = System.nanoTime()
                 true
             } else {
@@ -61,15 +64,21 @@ class H264SurfaceDecoder(
     }
 
     /**
-     * Update stream dimensions from `ServerMsg::StreamConfig`.
-     * Only resets the `MediaCodec` instance when coded `(width, height)` actually changes.
+     * Update stream codec and dimensions from `ServerMsg::StreamConfig`.
+     * Only resets the `MediaCodec` instance when codec or coded `(width, height)` changes.
      */
-    fun onStreamConfig(width: Int, height: Int, extradata: ByteArray) {
+    fun onStreamConfig(
+        width: Int,
+        height: Int,
+        extradata: ByteArray,
+        mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC
+    ) {
         val needKeyframe = synchronized(lock) {
-            val sizeChanged = (width != configuredWidth || height != configuredHeight)
+            val changed = (mimeType != configuredMime || width != configuredWidth || height != configuredHeight)
+            configuredMime = mimeType
             configuredWidth = width
             configuredHeight = height
-            if (!sizeChanged && codec != null) {
+            if (!changed && codec != null) {
                 return
             }
             releaseCodecLocked()
@@ -77,8 +86,8 @@ class H264SurfaceDecoder(
             lastKeyframeRequestNs = 0L
             consecutiveInputTimeouts = 0
             if (surface != null && width > 0 && height > 0) {
-                val (sps, pps) = extractSpsPps(extradata)
-                initCodecLocked(width, height, sps, pps)
+                val (csd0, csd1) = extractCsd(mimeType, extradata)
+                initCodecLocked(mimeType, width, height, csd0, csd1)
                 lastKeyframeRequestNs = System.nanoTime()
                 true
             } else {
@@ -93,17 +102,23 @@ class H264SurfaceDecoder(
     /**
      * Reset decoder state (e.g. when switching active tabs on the shared Surface).
      */
-    fun resetForTabSwitch(width: Int, height: Int, extradata: ByteArray) {
+    fun resetForTabSwitch(
+        width: Int,
+        height: Int,
+        extradata: ByteArray,
+        mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC
+    ) {
         val needKeyframe = synchronized(lock) {
             releaseCodecLocked()
+            configuredMime = mimeType
             configuredWidth = width
             configuredHeight = height
             waitingForKeyframe = true
             lastKeyframeRequestNs = 0L
             consecutiveInputTimeouts = 0
             if (surface != null && width > 0 && height > 0) {
-                val (sps, pps) = extractSpsPps(extradata)
-                initCodecLocked(width, height, sps, pps)
+                val (csd0, csd1) = extractCsd(mimeType, extradata)
+                initCodecLocked(mimeType, width, height, csd0, csd1)
                 lastKeyframeRequestNs = System.nanoTime()
                 true
             } else {
@@ -142,16 +157,18 @@ class H264SurfaceDecoder(
                     return@synchronized
                 }
                 if (codec == null) {
-                    val (sps, pps) = extractSpsPps(copyBuffer(data))
-                    initCodecLocked(configuredWidth, configuredHeight, sps, pps)
+                    val (csd0, csd1) = extractCsd(configuredMime, copyBuffer(data))
+                    initCodecLocked(configuredMime, configuredWidth, configuredHeight, csd0, csd1)
                 }
                 waitingForKeyframe = false
                 lastKeyframeRequestNs = 0L
             }
 
             val decoder = codec ?: run {
-                val (sps, pps) = extractSpsPps(copyBuffer(data))
-                if (!initCodecLocked(configuredWidth, configuredHeight, sps, pps)) return@synchronized
+                val (csd0, csd1) = extractCsd(configuredMime, copyBuffer(data))
+                if (!initCodecLocked(configuredMime, configuredWidth, configuredHeight, csd0, csd1)) {
+                    return@synchronized
+                }
                 codec ?: return@synchronized
             }
 
@@ -229,37 +246,80 @@ class H264SurfaceDecoder(
         }
     }
 
+    private fun extractCsd(mimeType: String, data: ByteArray): Pair<ByteArray?, ByteArray?> =
+        when (mimeType) {
+            MediaFormat.MIMETYPE_VIDEO_AVC -> extractSpsPps(data)
+            MediaFormat.MIMETYPE_VIDEO_HEVC -> (data.takeIf { it.isNotEmpty() }) to null
+            else -> null to null // AV1 carries sequence header OBUs inline
+        }
+
+    private fun findLowLatencyHardwareDecoder(mimeType: String): String? {
+        val list = runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos }
+            .getOrNull() ?: return null
+        var qtiLowLatency: String? = null
+        var anyLowLatency: String? = null
+        for (info in list) {
+            if (info.isEncoder) continue
+            if (info.supportedTypes.none { it.equals(mimeType, ignoreCase = true) }) continue
+            val name = info.name
+            val lower = name.lowercase()
+            if (lower.contains("secure")) continue
+            if (lower.startsWith("c2.qti.") && lower.contains("low_latency")) {
+                qtiLowLatency = name
+                break
+            }
+            if (anyLowLatency == null && info.isHardwareAccelerated && lower.contains("low_latency")) {
+                anyLowLatency = name
+            }
+        }
+        return qtiLowLatency ?: anyLowLatency
+    }
+
     private fun initCodecLocked(
+        mimeType: String,
         width: Int,
         height: Int,
-        sps: ByteArray?,
-        pps: ByteArray?
+        csd0: ByteArray?,
+        csd1: ByteArray?
     ): Boolean {
         val activeSurface = surface ?: return false
         if (!activeSurface.isValid) return false
 
+        val preferredLowLatency = findLowLatencyHardwareDecoder(mimeType)
         val configs = listOf(
-            "qti-low-latency" to buildFormat(width, height, sps, pps, lowLatency = true, qtiVendor = true),
-            "android-low-latency" to buildFormat(width, height, sps, pps, lowLatency = true, qtiVendor = false),
-            "basic" to buildFormat(width, height, sps, pps, lowLatency = false, qtiVendor = false)
+            "qti-low-latency" to buildFormat(mimeType, width, height, csd0, csd1, lowLatency = true, qtiVendor = true),
+            "android-low-latency" to buildFormat(mimeType, width, height, csd0, csd1, lowLatency = true, qtiVendor = false),
+            "basic" to buildFormat(mimeType, width, height, csd0, csd1, lowLatency = false, qtiVendor = false)
         )
 
-        for ((label, format) in configs) {
-            var candidate: MediaCodec? = null
-            try {
-                candidate = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                candidate.configure(format, activeSurface, null, 0)
-                candidate.start()
-                codec = candidate
-                startDrainThreadLocked(candidate)
-                Log.i(TAG, "MediaCodec H.264 decoder started (${width}x${height}, profile=$label)")
-                return true
-            } catch (e: Exception) {
-                Log.w(TAG, "MediaCodec configure failed for profile=$label: ${e.message}")
-                runCatching { candidate?.release() }
+        val codecFactories: List<Pair<String, () -> MediaCodec>> = buildList {
+            if (preferredLowLatency != null) {
+                add(preferredLowLatency to { MediaCodec.createByCodecName(preferredLowLatency) })
+            }
+            add("default($mimeType)" to { MediaCodec.createDecoderByType(mimeType) })
+        }
+
+        for ((codecLabel, factory) in codecFactories) {
+            for ((profileLabel, format) in configs) {
+                var candidate: MediaCodec? = null
+                try {
+                    candidate = factory()
+                    candidate.configure(format, activeSurface, null, 0)
+                    candidate.start()
+                    codec = candidate
+                    startDrainThreadLocked(candidate)
+                    Log.i(
+                        TAG,
+                        "MediaCodec started ($mimeType ${width}x${height}, codec=$codecLabel, profile=$profileLabel)"
+                    )
+                    return true
+                } catch (e: Exception) {
+                    Log.w(TAG, "MediaCodec configure failed ($codecLabel/$profileLabel): ${e.message}")
+                    runCatching { candidate?.release() }
+                }
             }
         }
-        Log.e(TAG, "Failed to initialize MediaCodec H.264 decoder")
+        Log.e(TAG, "Failed to initialize MediaCodec decoder for $mimeType")
         return false
     }
 
@@ -267,6 +327,7 @@ class H264SurfaceDecoder(
         drainRunning.set(true)
         val t = Thread(
             {
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
                 val info = MediaCodec.BufferInfo()
                 val nextInfo = MediaCodec.BufferInfo()
                 while (drainRunning.get()) {
@@ -331,14 +392,15 @@ class H264SurfaceDecoder(
     }
 
     private fun buildFormat(
+        mimeType: String,
         width: Int,
         height: Int,
-        sps: ByteArray?,
-        pps: ByteArray?,
+        csd0: ByteArray?,
+        csd1: ByteArray?,
         lowLatency: Boolean,
         qtiVendor: Boolean
     ): MediaFormat {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+        val format = MediaFormat.createVideoFormat(mimeType, width, height)
         format.setInteger(
             MediaFormat.KEY_MAX_INPUT_SIZE,
             (width * height).coerceAtLeast(1024 * 1024)
@@ -354,11 +416,11 @@ class H264SurfaceDecoder(
             format.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
             format.setInteger("vendor.qti-ext-dec-picture-order.enable", 1)
         }
-        if (sps != null && sps.isNotEmpty()) {
-            format.setByteBuffer("csd-0", ByteBuffer.wrap(sps))
+        if (csd0 != null && csd0.isNotEmpty()) {
+            format.setByteBuffer("csd-0", ByteBuffer.wrap(csd0))
         }
-        if (pps != null && pps.isNotEmpty()) {
-            format.setByteBuffer("csd-1", ByteBuffer.wrap(pps))
+        if (csd1 != null && csd1.isNotEmpty()) {
+            format.setByteBuffer("csd-1", ByteBuffer.wrap(csd1))
         }
         return format
     }

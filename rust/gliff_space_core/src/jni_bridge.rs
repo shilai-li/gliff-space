@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::sync::Once;
 use std::thread;
 
-use gliff_proto::Axis;
+use gliff_proto::{Axis, Codec};
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, JNI_VERSION_1_6};
 use jni::{JNIEnv, JavaVM};
@@ -68,18 +68,31 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
     };
 
     let (handle, mut event_rx, mut audio_rx) = spawn_session_with_audio(cfg);
-    let ack_tx = handle.cmd_sender();
+    let fast_ack_tx = handle.fast_ack_sender();
+    let fallback_ack_tx = handle.cmd_sender();
 
-    // Dedicated video/control JNI callback thread.
-    // Send FrameAck synchronously AFTER `onVideoFrame` returns for EVERY VideoFrame (even when
-    // dropped/skipped while waiting for a keyframe) so gliff-server stays paced to real MediaCodec
-    // queue time without ever starving its in-flight FrameAck window and deadlocking the stream.
+    // Dedicated video/control JNI callback thread at URGENT_DISPLAY priority (-8).
+    // Sends FrameAck directly onto the writer task's biased fast lane immediately after
+    // `onVideoFrame` returns, keeping gliff-server's GCC RTT jitter minimal and preventing
+    // in-flight credit deadlocks even if a frame is dropped while awaiting a keyframe.
     let _ = thread::Builder::new()
         .name("gliff-jni-cb".into())
         .spawn(move || {
             let Ok(mut env) = vm.attach_current_thread() else {
                 return;
             };
+            // android.os.Process.setThreadPriority(THREAD_PRIORITY_URGENT_DISPLAY = -8)
+            if let Ok(proc_cls) = env.find_class("android/os/Process") {
+                let _ = env.call_static_method(
+                    proc_cls,
+                    "setThreadPriority",
+                    "(I)V",
+                    &[JValue::Int(-8)],
+                );
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+            }
             while let Some(ev) = event_rx.blocking_recv() {
                 let frame_id_to_ack = match &ev {
                     SessionEvent::VideoFrame { frame_id, .. } => Some(*frame_id),
@@ -91,10 +104,15 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
                     let _ = env.exception_clear();
                 }
                 if let Some(frame_id) = frame_id_to_ack {
-                    let _ = ack_tx.send(SessionCommand::FrameAck {
-                        frame_id,
-                        decoded_at_ms: crate::protocol::now_ms(),
-                    });
+                    let ts = crate::protocol::now_ms();
+                    if let Some(ref tx) = fast_ack_tx {
+                        let _ = tx.send((frame_id, ts));
+                    } else {
+                        let _ = fallback_ack_tx.send(SessionCommand::FrameAck {
+                            frame_id,
+                            decoded_at_ms: ts,
+                        });
+                    }
                 }
             }
             // Drop GlobalRef while thread is still attached to JVM (avoids detached-thread warning)
@@ -182,6 +200,7 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) -> bool {
             true
         }
         SessionEvent::StreamConfig {
+            codec,
             width,
             height,
             view_width,
@@ -190,12 +209,20 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) -> bool {
             fps_cap,
             extradata,
         } => {
-            if let Ok(jextra) = env.byte_array_from_slice(&extradata) {
+            let mime = match codec {
+                Codec::Av1 => "video/av01",
+                Codec::H265 => "video/hevc",
+                _ => "video/avc",
+            };
+            if let (Ok(jmime), Ok(jextra)) =
+                (env.new_string(mime), env.byte_array_from_slice(&extradata))
+            {
                 let _ = env.call_method(
                     obj,
                     "onStreamConfig",
-                    "(IIIIII[B)V",
+                    "(Ljava/lang/String;IIIIII[B)V",
                     &[
+                        JValue::Object(&jmime),
                         JValue::Int(width as jint),
                         JValue::Int(height as jint),
                         JValue::Int(view_width as jint),
@@ -205,6 +232,7 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) -> bool {
                         JValue::Object(&jextra),
                     ],
                 );
+                let _ = env.delete_local_ref(jmime);
                 let _ = env.delete_local_ref(jextra);
             }
             true

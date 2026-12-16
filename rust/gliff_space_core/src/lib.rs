@@ -38,12 +38,17 @@ fn runtime() -> &'static Runtime {
 /// tabs and Android spatial windows while sharing one Tokio runtime.
 pub struct SessionHandle {
     cmd_tx: UnboundedSender<SessionCommand>,
+    fast_ack_tx: Option<UnboundedSender<(u64, u64)>>,
     task: JoinHandle<()>,
 }
 
 impl SessionHandle {
     pub fn cmd_sender(&self) -> UnboundedSender<SessionCommand> {
         self.cmd_tx.clone()
+    }
+
+    pub fn fast_ack_sender(&self) -> Option<UnboundedSender<(u64, u64)>> {
+        self.fast_ack_tx.clone()
     }
 
     pub fn send(&self, cmd: SessionCommand) {
@@ -70,11 +75,18 @@ pub fn spawn_session(cfg: SessionConfig) -> (SessionHandle, UnboundedReceiver<Se
     let task = runtime().spawn(async move {
         run_session(cfg, cmd_rx, event_tx).await;
     });
-    (SessionHandle { cmd_tx, task }, event_rx)
+    (
+        SessionHandle {
+            cmd_tx,
+            fast_ack_tx: None,
+            task,
+        },
+        event_rx,
+    )
 }
 
-/// Spawn a new session with a dedicated bounded audio PCM receiver so audio chunks
-/// never queue behind video frames or delay `FrameAck` pacing.
+/// Spawn a new session with a dedicated bounded audio PCM receiver and a direct
+/// high-priority `FrameAck` lane so audio chunks and pointer bursts never delay `FrameAck`.
 pub fn spawn_session_with_audio(
     cfg: SessionConfig,
 ) -> (
@@ -83,10 +95,19 @@ pub fn spawn_session_with_audio(
     Receiver<Bytes>,
 ) {
     let (cmd_tx, cmd_rx) = unbounded_channel();
+    let (fast_ack_tx, fast_ack_rx) = unbounded_channel();
     let (event_tx, event_rx) = unbounded_channel();
     let (audio_tx, audio_rx) = channel(8);
     let task = runtime().spawn(async move {
-        run_session_with_audio(cfg, cmd_rx, event_tx, Some(audio_tx)).await;
+        run_session_with_audio(cfg, cmd_rx, Some(fast_ack_rx), event_tx, Some(audio_tx)).await;
     });
-    (SessionHandle { cmd_tx, task }, event_rx, audio_rx)
+    (
+        SessionHandle {
+            cmd_tx,
+            fast_ack_tx: Some(fast_ack_tx),
+            task,
+        },
+        event_rx,
+        audio_rx,
+    )
 }
