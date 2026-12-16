@@ -37,14 +37,17 @@ import com.gliff.space.input.ClipboardBridge
 import com.gliff.space.input.GliffKeyCaptureBridge
 import com.gliff.space.input.InputMapper
 import com.gliff.space.input.InputSink
+import com.gliff.space.ui.ActiveBottomPanel
 import com.gliff.space.ui.ControlBarUiState
-import com.gliff.space.ui.ProfileEditorDialog
+import com.gliff.space.ui.HostEditorSheetState
+import com.gliff.space.ui.ResolutionPreset
+import com.gliff.space.ui.ResolutionSheetUiState
+import com.gliff.space.ui.SpatialBottomSheetAugment
 import com.gliff.space.ui.SpatialControlAugment
 import com.gliff.space.ui.TabChipUi
 import com.gliff.space.video.DesktopSurfaceView
 import com.gliff.space.video.H264SurfaceDecoder
 import com.gliff.space.video.SpatialWindowSizing
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.pico.spatial.ui.platform.containers.openWindowContainer
 import com.pico.spatial.ui.platform.resize.SpatialContainerUtils
 import com.pico.spatial.ui.platform.stub.SpatialLaunchActivity
@@ -77,6 +80,11 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private val reconnectRunnables = HashMap<String, Runnable>()
     private val reconnectLabels = HashMap<String, String>()
     private val controlBarState = mutableStateOf(ControlBarUiState())
+    private val activeBottomPanel = mutableStateOf(ActiveBottomPanel.NONE)
+    private val resolutionSheetState = mutableStateOf(ResolutionSheetUiState())
+    private val hostEditorSheetState = mutableStateOf(HostEditorSheetState())
+    private var editorSessionCounter = 0
+    private var importedKeyCounter = 0
     private var activeTab: SessionTab? = null
     private var surfaceReady = false
     private var barCollapsed = false
@@ -204,20 +212,56 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 onCloseTab = { tabId ->
                     tabs.find { it.tabId == tabId }?.let { closeTab(it) }
                 },
-                onResolutionClick = { showResolutionMenu() },
+                onResolutionClick = { toggleResolutionSheet() },
                 onKeysClick = { handleKeysToggle() },
                 onAudioClick = { handleAudioToggle() },
                 onCaptureClick = {
+                    dismissBottomPanel()
                     keyCapturePaused = false
                     updateKeyCaptureRegistration()
                     binding.desktopSurface.togglePointerCapture()
                 },
                 onConfigClick = {
-                    activeTab?.let { openProfileEditor(it.profile) }
+                    val tab = activeTab ?: return@SpatialControlAugment
+                    if (activeBottomPanel.value == ActiveBottomPanel.EDIT_HOST &&
+                        hostEditorSheetState.value.existingProfile?.id == tab.profile.id
+                    ) {
+                        dismissBottomPanel()
+                    } else {
+                        openProfileEditor(tab.profile)
+                    }
                 },
-                onAddHostClick = { openProfileEditor(null) },
-                onNewWindowSide = { side -> spawnSpatialWindow(activeTab, side) },
+                onAddHostClick = {
+                    if (activeBottomPanel.value == ActiveBottomPanel.ADD_HOST) {
+                        dismissBottomPanel()
+                    } else {
+                        openProfileEditor(null)
+                    }
+                },
+                onNewWindowSide = { side ->
+                    dismissBottomPanel()
+                    spawnSpatialWindow(activeTab, side)
+                },
                 onToggleCollapse = { setBarCollapsed(!barCollapsed) }
+            )
+
+            SpatialBottomSheetAugment(
+                activePanel = activeBottomPanel.value,
+                resolutionState = resolutionSheetState.value,
+                editorState = hostEditorSheetState.value,
+                onSelectResolution = { preset -> applyResolutionPreset(preset) },
+                onRequestImportKey = {
+                    pendingKeyCallback = { pem ->
+                        hostEditorSheetState.value = hostEditorSheetState.value.copy(
+                            importedKeyNonce = ++importedKeyCounter,
+                            importedKeyPem = pem
+                        )
+                    }
+                    pickKeyLauncher.launch(arrayOf("*/*"))
+                },
+                onSaveHost = { saved, connectNow -> handleSaveHostProfile(saved, connectNow) },
+                onDeleteHost = { toDelete -> handleDeleteHostProfile(toDelete) },
+                onDismiss = { dismissBottomPanel() }
             )
         }
 
@@ -300,7 +344,8 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val isConnected = activeTab?.state == ConnectionState.CONNECTED
-        if (isConnected && !keyCapturePaused && currentFocus !is EditText) {
+        val editingSheetOpen = isEditorSheetOpen()
+        if (isConnected && !keyCapturePaused && !editingSheetOpen && currentFocus !is EditText) {
             val pressed = when (event.action) {
                 KeyEvent.ACTION_DOWN -> true
                 KeyEvent.ACTION_UP -> false
@@ -323,10 +368,15 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         return super.dispatchKeyEvent(event)
     }
 
+    private fun isEditorSheetOpen(): Boolean =
+        activeBottomPanel.value == ActiveBottomPanel.EDIT_HOST ||
+            activeBottomPanel.value == ActiveBottomPanel.ADD_HOST
+
     private fun updateKeyCaptureRegistration() {
         val shouldCapture = activityResumed &&
             windowHasFocus &&
             !keyCapturePaused &&
+            !isEditorSheetOpen() &&
             activeTab?.state == ConnectionState.CONNECTED
         GliffKeyCaptureBridge.setActiveTarget(if (shouldCapture) keyCaptureTarget else null)
     }
@@ -450,37 +500,60 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     // --- Profile & Tab Management ---
 
     private fun openProfileEditor(existing: HostProfile?) {
-        ProfileEditorDialog(
-            activity = this,
-            existing = existing,
-            onPickKeyFile = { onLoaded ->
-                pendingKeyCallback = onLoaded
-                pickKeyLauncher.launch(arrayOf("*/*"))
-            },
-            onSave = { saved, connectNow ->
-                profileStore.save(saved)
-                // Update any existing tabs referencing this profile
-                tabs.filter { it.profile.id == saved.id }.forEach { tab ->
-                    tab.profile = saved
-                    cancelAutoReconnect(tab.tabId, resetAttempts = true)
-                }
-                if (connectNow) {
-                    val current = activeTab
-                    if (current != null && current.profile.id == saved.id) {
-                        lastAppliedWindowPx = null
-                        connectTab(current, fromAutoReconnect = false)
-                    } else {
-                        openTab(saved, connectImmediately = true)
-                    }
-                } else {
-                    refreshUi()
-                }
-            },
-            onDelete = { toDelete ->
-                profileStore.delete(toDelete.id)
-                refreshUi()
+        barCollapsed = false
+        if (binding.desktopSurface.hasPointerCapture()) {
+            binding.desktopSurface.releasePointerCapture()
+        }
+        inputMapper.releaseAllHeldKeys()
+        inputMapper.releaseAllButtons()
+        hostEditorSheetState.value = HostEditorSheetState(
+            sessionNonce = ++editorSessionCounter,
+            existingProfile = existing
+        )
+        activeBottomPanel.value = if (existing == null) {
+            ActiveBottomPanel.ADD_HOST
+        } else {
+            ActiveBottomPanel.EDIT_HOST
+        }
+        updateKeyCaptureRegistration()
+        refreshUi()
+    }
+
+    private fun handleSaveHostProfile(saved: HostProfile, connectNow: Boolean) {
+        profileStore.save(saved)
+        // Update any existing tabs referencing this profile
+        tabs.filter { it.profile.id == saved.id }.forEach { tab ->
+            tab.profile = saved
+            cancelAutoReconnect(tab.tabId, resetAttempts = true)
+        }
+        dismissBottomPanel()
+        if (connectNow) {
+            val current = activeTab
+            if (current != null && current.profile.id == saved.id) {
+                lastAppliedWindowPx = null
+                connectTab(current, fromAutoReconnect = false)
+            } else {
+                openTab(saved, connectImmediately = true)
             }
-        ).show()
+        } else {
+            refreshUi()
+        }
+    }
+
+    private fun handleDeleteHostProfile(toDelete: HostProfile) {
+        profileStore.delete(toDelete.id)
+        dismissBottomPanel()
+        refreshUi()
+    }
+
+    private fun dismissBottomPanel() {
+        if (activeBottomPanel.value == ActiveBottomPanel.NONE) return
+        activeBottomPanel.value = ActiveBottomPanel.NONE
+        updateKeyCaptureRegistration()
+        if (activeTab?.state == ConnectionState.CONNECTED) {
+            binding.desktopSurface.requestFocus()
+        }
+        refreshUi()
     }
 
     private fun openTab(
@@ -556,44 +629,70 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         mainHandler.postDelayed(runnable, delayMs)
     }
 
-    private fun showResolutionMenu() {
+    private fun toggleResolutionSheet() {
+        if (activeTab == null) return
+        if (activeBottomPanel.value == ActiveBottomPanel.RESOLUTION) {
+            dismissBottomPanel()
+            return
+        }
+        barCollapsed = false
+        syncResolutionSheetState()
+        activeBottomPanel.value = ActiveBottomPanel.RESOLUTION
+        updateKeyCaptureRegistration()
+        refreshUi()
+    }
+
+    private fun syncResolutionSheetState() {
         val tab = activeTab ?: return
-        val presets = listOf(
-            "4K Ultrawide (3840×1600 @ 2×)" to Triple(3840, 1600, 2.0f),
-            "4K Ultrawide (3840×1600 @ 1.5×)" to Triple(3840, 1600, 1.5f),
-            "UWQHD Ultrawide (3440×1440 @ 1.5×)" to Triple(3440, 1440, 1.5f),
-            "Computer Native (3072×1920 @ 2×)" to Triple(3072, 1920, 2.0f),
-            "HiDPI 16:10 (2560×1600 @ 1.5×)" to Triple(2560, 1600, 1.5f),
-            "Full HD (1920×1080 @ 1×)" to Triple(1920, 1080, 1.0f),
-            "Fit Spatial Window (1×)" to null
+        val mode = tab.profile.resolutionMode
+        val w = if (tab.state == ConnectionState.CONNECTED) tab.geometry.viewWidth else tab.profile.fixedWidth
+        val h = if (tab.state == ConnectionState.CONNECTED) tab.geometry.viewHeight else tab.profile.fixedHeight
+        val scale = if (tab.state == ConnectionState.CONNECTED) {
+            tab.geometry.scaleMilli / 1000f
+        } else {
+            tab.profile.fixedScale
+        }
+        val scaleLabel = if (scale % 1f == 0f) "${scale.toInt()}×" else "%.1f×".format(scale)
+        val summary = if (mode == ResolutionMode.FIT_WINDOW) {
+            "Fit Spatial Window (${w}×${h} @ 1×)"
+        } else {
+            "${w}×${h} @ $scaleLabel"
+        }
+        resolutionSheetState.value = ResolutionSheetUiState(
+            currentMode = mode,
+            currentWidth = w,
+            currentHeight = h,
+            currentScale = scale,
+            activeSummary = summary
         )
-        val labels = presets.map { it.first }.toTypedArray()
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Remote Display Resolution")
-            .setItems(labels) { _, idx ->
-                val choice = presets[idx].second
-                lastAppliedWindowPx = null
-                if (choice == null) {
-                    tab.profile = tab.profile.copy(resolutionMode = ResolutionMode.FIT_WINDOW)
-                    val (w, h) = binding.desktopSurface.currentSurfaceSize()
-                    if (w >= 64 && h >= 64) {
-                        tab.sendResize(w, h, 1.0f)
-                    }
-                } else {
-                    tab.profile = tab.profile.copy(
-                        resolutionMode = ResolutionMode.CUSTOM,
-                        fixedWidth = choice.first,
-                        fixedHeight = choice.second,
-                        fixedScale = choice.third
-                    )
-                    tab.sendResize(choice.first, choice.second, choice.third)
-                }
-                if (!tab.ephemeralOverrides && profileStore.loadAll().any { it.id == tab.profile.id }) {
-                    profileStore.save(tab.profile)
-                }
-                refreshUi()
+    }
+
+    private fun applyResolutionPreset(preset: ResolutionPreset) {
+        val tab = activeTab ?: return
+        lastAppliedWindowPx = null
+        if (preset.isFit) {
+            tab.profile = tab.profile.copy(resolutionMode = ResolutionMode.FIT_WINDOW)
+            val (w, h) = binding.desktopSurface.currentSurfaceSize()
+            if (w >= 64 && h >= 64) {
+                tab.sendResize(w, h, 1.0f)
             }
-            .show()
+        } else {
+            val w = preset.width ?: return
+            val h = preset.height ?: return
+            val s = preset.scale ?: 1.0f
+            tab.profile = tab.profile.copy(
+                resolutionMode = ResolutionMode.CUSTOM,
+                fixedWidth = w,
+                fixedHeight = h,
+                fixedScale = s
+            )
+            tab.sendResize(w, h, s)
+        }
+        if (!tab.ephemeralOverrides && profileStore.loadAll().any { it.id == tab.profile.id }) {
+            profileStore.save(tab.profile)
+        }
+        syncResolutionSheetState()
+        refreshUi()
     }
 
     private fun selectTab(tab: SessionTab?) {
@@ -782,6 +881,10 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     private fun setBarCollapsed(collapsed: Boolean) {
         barCollapsed = collapsed
+        if (collapsed) {
+            activeBottomPanel.value = ActiveBottomPanel.NONE
+            updateKeyCaptureRegistration()
+        }
         refreshUi()
     }
 
@@ -950,6 +1053,10 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         }
         val reconnectBanner = tab?.let { reconnectLabels[it.tabId] }.orEmpty()
 
+        if (activeBottomPanel.value == ActiveBottomPanel.RESOLUTION) {
+            syncResolutionSheetState()
+        }
+
         controlBarState.value = ControlBarUiState(
             tabs = tabs.map { t ->
                 TabChipUi(
@@ -973,7 +1080,8 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             pointerCaptured = pointerCaptured,
             leftWingOpen = SpatialWindowSlotPlanner.isOpen(WindowSide.LEFT),
             rightWingOpen = SpatialWindowSlotPlanner.isOpen(WindowSide.RIGHT),
-            collapsed = barCollapsed
+            collapsed = barCollapsed,
+            activePanel = activeBottomPanel.value
         )
 
         if (isConnected) {

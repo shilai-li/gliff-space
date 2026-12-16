@@ -1,0 +1,1150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>gliff-space — Cloud Crystal Panels Design (Resolution · Edit Host · Add Host)</title>
+<style>
+  :root {
+    --ink-primary: #1C1E21;
+    --ink-secondary: rgba(28, 30, 33, 0.70);
+    --ink-muted: rgba(28, 30, 33, 0.48);
+    --pico-blue: #2563EB;
+    --pico-blue-bright: #3377FF;
+    --pico-blue-soft: rgba(37, 99, 235, 0.11);
+    --danger-red: #DC2626;
+    --danger-soft: rgba(220, 38, 38, 0.10);
+    --ok-green: #16A34A;
+    --glass-bg: rgba(246, 250, 255, 0.62);
+    --glass-sheet: rgba(247, 251, 255, 0.76);
+    --glass-field: rgba(255, 255, 255, 0.68);
+    --glass-field-focus: rgba(255, 255, 255, 0.96);
+    --glass-pill-hover: rgba(255, 255, 255, 0.92);
+    --glass-rim: rgba(255, 255, 255, 0.85);
+    --glass-shadow: 0 22px 54px rgba(15, 23, 42, 0.14), 0 2px 10px rgba(15, 23, 42, 0.05);
+    --glass-bar-shadow: 0 14px 36px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+    --divider: rgba(28, 30, 33, 0.14);
+    --radius-augment: 32px;
+    --radius-pill: 18px;
+    --radius-field: 14px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", Roboto, sans-serif;
+    --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: var(--font-sans);
+    color: var(--ink-primary);
+    background: linear-gradient(180deg, #DDEAF8 0%, #EDF3FA 40%, #F4F7FB 100%);
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Top Header */
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; padding: 13px 26px;
+    background: rgba(246, 250, 255, 0.78);
+    backdrop-filter: blur(22px) saturate(165%);
+    -webkit-backdrop-filter: blur(22px) saturate(165%);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.82);
+  }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .brand-mark {
+    width: 34px; height: 34px; border-radius: 11px;
+    background: linear-gradient(135deg, #3377FF, #2563EB);
+    color: #fff; font-weight: 700; font-size: 16px;
+    display: grid; place-items: center;
+    box-shadow: 0 6px 16px rgba(37, 99, 235, 0.28);
+  }
+  .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+  .brand-sub { font-size: 12px; color: var(--ink-secondary); }
+
+  .pill-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .badge {
+    font-size: 11px; font-weight: 600; color: var(--ink-secondary);
+    background: rgba(255, 255, 255, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    padding: 4px 10px; border-radius: 999px;
+  }
+  .badge.accent {
+    color: var(--pico-blue);
+    background: var(--pico-blue-soft);
+    border-color: rgba(37, 99, 235, 0.22);
+  }
+
+  .page {
+    max-width: 1360px; margin: 0 auto; padding: 24px 24px 64px;
+    display: flex; flex-direction: column; gap: 22px;
+  }
+
+  .intro {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    gap: 18px; flex-wrap: wrap;
+  }
+  .intro h1 { font-size: 24px; font-weight: 750; letter-spacing: -0.025em; margin-bottom: 4px; }
+  .intro p { font-size: 13.5px; color: var(--ink-secondary); max-width: 780px; line-height: 1.5; }
+
+  /* Stage Container */
+  .stage-card {
+    background:
+      radial-gradient(ellipse 68% 58% at 50% 10%, rgba(255, 255, 255, 0.88), transparent 72%),
+      radial-gradient(ellipse 46% 42% at 14% 88%, rgba(59, 130, 246, 0.14), transparent 70%),
+      radial-gradient(ellipse 46% 42% at 86% 88%, rgba(14, 165, 233, 0.12), transparent 70%),
+      linear-gradient(180deg, #E2EDF9 0%, #D3E1F2 100%);
+    border-radius: 28px;
+    border: 1px solid var(--glass-rim);
+    box-shadow: var(--glass-shadow);
+    overflow: hidden;
+  }
+
+  .stage-controls {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap; padding: 12px 20px;
+    background: rgba(255, 255, 255, 0.50);
+    backdrop-filter: blur(18px);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.78);
+  }
+  .control-group { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .control-label {
+    font-size: 10.5px; font-weight: 700; color: var(--ink-secondary);
+    text-transform: uppercase; letter-spacing: 0.06em; margin-right: 4px;
+  }
+
+  /* Eye-Focus-Only Ghost-on-Glass Cloud Crystal Button */
+  .crystal-btn {
+    appearance: none; border: none; background: transparent;
+    color: var(--ink-primary); font-family: var(--font-sans);
+    font-size: 12.5px; font-weight: 500; height: 34px; padding: 0 12px;
+    border-radius: var(--radius-pill); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+    white-space: nowrap;
+  }
+  .crystal-btn:hover, .crystal-btn:focus-visible {
+    background: var(--glass-pill-hover);
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
+    outline: none;
+  }
+  .crystal-btn.is-active { color: var(--pico-blue); font-weight: 600; }
+  .crystal-btn.is-danger { color: var(--danger-red); font-weight: 600; }
+  .crystal-btn.is-danger:hover { background: rgba(254, 242, 242, 0.95); }
+  .crystal-btn.is-primary {
+    background: var(--pico-blue); color: #fff; font-weight: 600;
+    padding: 0 18px; box-shadow: 0 6px 16px rgba(37, 99, 235, 0.28);
+  }
+  .crystal-btn.is-primary:hover {
+    background: var(--pico-blue-bright);
+    box-shadow: 0 8px 20px rgba(37, 99, 235, 0.34);
+  }
+
+  .crystal-divider { width: 1px; height: 18px; background: var(--divider); margin: 0 2px; flex-shrink: 0; }
+
+  /* Spatial Viewport */
+  .spatial-viewport {
+    position: relative;
+    padding: 28px 24px 36px;
+    display: flex; flex-direction: column; align-items: center;
+    min-height: 670px;
+    perspective: 1450px;
+  }
+
+  /* Zero-overlap callout band between main screen and bottom Augment */
+  .clearance-zone {
+    display: flex; align-items: center; gap: 10px;
+    margin: 12px 0 12px;
+    font-family: var(--font-mono); font-size: 10.5px; font-weight: 600;
+    color: var(--pico-blue); opacity: 0.85; user-select: none;
+  }
+  .clearance-line {
+    width: 110px; height: 1px;
+    background: repeating-linear-gradient(90deg, rgba(37, 99, 235, 0.45) 0 5px, transparent 5px 10px);
+  }
+
+  /* Desktop Row (Center + Optional Left/Right Wings) */
+  .window-row {
+    display: flex; align-items: center; justify-content: center; gap: 22px;
+    width: 100%; max-width: 1240px; transform-style: preserve-3d;
+  }
+
+  .wing-frame {
+    width: 240px; height: 150px; border-radius: 18px; overflow: hidden;
+    background: linear-gradient(135deg, #1E2538, #141926);
+    box-shadow: 0 16px 36px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(255, 255, 255, 0.6);
+    padding: 9px; display: flex; flex-direction: column; gap: 6px;
+    color: rgba(226, 232, 240, 0.82); font-family: var(--font-mono); font-size: 8.5px;
+    transition: opacity 220ms ease, transform 260ms ease, width 220ms ease;
+    flex-shrink: 0;
+  }
+  .wing-frame.left  { transform: rotateY(15deg) translateZ(-14px); }
+  .wing-frame.right { transform: rotateY(-15deg) translateZ(-14px); }
+  .wing-frame.hidden { display: none; }
+
+  /* Center Main Desktop Screen — NEVER COVERED */
+  .main-desktop {
+    position: relative;
+    width: 520px; height: 325px;
+    border-radius: 22px; overflow: hidden;
+    background: #151A28;
+    box-shadow:
+      0 26px 60px rgba(15, 23, 42, 0.25),
+      0 0 0 2px rgba(51, 119, 255, 0.65),
+      0 0 0 5px rgba(255, 255, 255, 0.42);
+    transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1), height 320ms cubic-bezier(0.22, 1, 0.36, 1);
+    flex-shrink: 0;
+  }
+  .main-desktop.aspect-24-10 { width: 610px; height: 254px; }
+  .main-desktop.aspect-21-9  { width: 586px; height: 246px; }
+  .main-desktop.aspect-16-10 { width: 500px; height: 312px; }
+  .main-desktop.aspect-16-9  { width: 540px; height: 304px; }
+  .main-desktop.aspect-fit   { width: 528px; height: 298px; }
+
+  .hypr-screen {
+    position: absolute; inset: 0; padding: 11px;
+    display: flex; flex-direction: column; gap: 8px;
+    background:
+      radial-gradient(circle at 20% 20%, rgba(96, 165, 250, 0.26), transparent 46%),
+      radial-gradient(circle at 82% 76%, rgba(167, 139, 250, 0.22), transparent 50%),
+      linear-gradient(135deg, #1E2538 0%, #151A28 100%);
+    color: #E2E8F0;
+  }
+  .hypr-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    font-family: var(--font-mono); font-size: 9.5px; color: rgba(226, 232, 240, 0.88);
+    padding: 4px 10px; border-radius: 8px; background: rgba(15, 23, 42, 0.58);
+  }
+  .hypr-live-pill {
+    color: #86EFAC; font-weight: 600;
+  }
+  .hypr-tiles { flex: 1; display: grid; grid-template-columns: 1.25fr 1fr; gap: 8px; min-height: 0; }
+  .hypr-tile {
+    border-radius: 9px; background: rgba(248, 250, 252, 0.94); color: #1E293B;
+    padding: 9px 11px; font-family: var(--font-mono); font-size: 9.5px; line-height: 1.5;
+    overflow: hidden; box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.3);
+  }
+  .hypr-tile.dark {
+    background: rgba(15, 23, 42, 0.78); color: #CBD5E1;
+    box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.18);
+  }
+  .unobstructed-tag {
+    position: absolute; right: 12px; bottom: 12px;
+    background: rgba(15, 23, 42, 0.74); backdrop-filter: blur(8px);
+    color: #86EFAC; border: 1px solid rgba(134, 239, 172, 0.35);
+    font-family: var(--font-mono); font-size: 10px; font-weight: 600;
+    padding: 3px 9px; border-radius: 999px;
+  }
+
+  /* ============================================================
+     FLOATING BOTTOM CLOUD CRYSTAL AUGMENT (STRICTLY BELOW SCREEN)
+     ============================================================ */
+  .augment-stack {
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    width: 100%; max-width: 920px;
+  }
+
+  .augment-bar {
+    display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap;
+    padding: 7px 12px; border-radius: var(--radius-augment);
+    background: var(--glass-bg);
+    backdrop-filter: blur(26px) saturate(180%);
+    -webkit-backdrop-filter: blur(26px) saturate(180%);
+    border: 1px solid var(--glass-rim);
+    box-shadow: var(--glass-bar-shadow);
+    max-width: 100%; overflow-x: auto;
+  }
+  .status-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--ok-green);
+    flex-shrink: 0;
+  }
+  .bar-stats {
+    font-family: var(--font-mono); font-size: 11px; color: var(--ink-secondary);
+    padding: 0 6px; white-space: nowrap;
+  }
+
+  /* Detached Cloud Crystal Sheet below the bar (0% screen overlap) */
+  .augment-sheet {
+    width: 100%;
+    border-radius: var(--radius-augment);
+    background: var(--glass-sheet);
+    backdrop-filter: blur(30px) saturate(190%);
+    -webkit-backdrop-filter: blur(30px) saturate(190%);
+    border: 1px solid rgba(255, 255, 255, 0.90);
+    box-shadow: 0 22px 54px rgba(15, 23, 42, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    padding: 18px 22px 16px;
+    animation: sheetIn 190ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .augment-sheet.hidden { display: none; }
+  .augment-sheet.compact-width { max-width: 790px; }
+  .augment-sheet.editor-width  { max-width: 880px; }
+  .augment-sheet.tcp-width     { max-width: 660px; }
+
+  @keyframes sheetIn {
+    from { opacity: 0; transform: translateY(-8px) scale(0.985); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  .sheet-header {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 14px; padding-bottom: 11px;
+    border-bottom: 1px solid rgba(28, 30, 33, 0.09);
+  }
+  .sheet-title-wrap { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .sheet-title { font-size: 15px; font-weight: 700; letter-spacing: -0.015em; color: var(--ink-primary); }
+  .sheet-sub { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-secondary); }
+  .sheet-header-right { display: flex; align-items: center; gap: 8px; }
+
+  /* Segmented Control (Cloud Crystal Ghost-on-Glass with active blue text) */
+  .seg-group {
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 3px; border-radius: 999px;
+    background: rgba(28, 30, 33, 0.055);
+  }
+  .seg-btn {
+    appearance: none; border: none; background: transparent;
+    color: var(--ink-secondary); font-family: var(--font-sans);
+    font-size: 12px; font-weight: 600; padding: 5px 12px;
+    border-radius: 999px; cursor: pointer;
+    transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+  }
+  .seg-btn:hover { color: var(--ink-primary); background: rgba(255, 255, 255, 0.65); }
+  .seg-btn.active {
+    background: rgba(255, 255, 255, 0.94);
+    color: var(--pico-blue);
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+  }
+
+  /* ============================================================
+     PANEL 1: REMOTE DISPLAY RESOLUTION GRID
+     ============================================================ */
+  .res-grid {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
+  }
+  .res-card {
+    appearance: none; border: none; text-align: left;
+    background: transparent;
+    border-radius: 18px; padding: 11px 12px; cursor: pointer;
+    display: flex; flex-direction: column; gap: 7px;
+    transition: background 120ms ease, box-shadow 120ms ease;
+    position: relative;
+  }
+  .res-card:hover, .res-card:focus-visible {
+    background: var(--glass-pill-hover);
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+    outline: none;
+  }
+  .res-card-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .aspect-glyph {
+    border: 1.5px solid rgba(28, 30, 33, 0.36);
+    border-radius: 4px; background: rgba(28, 30, 33, 0.04);
+    transition: border-color 120ms ease, background 120ms ease;
+  }
+  .res-card.active .aspect-glyph {
+    border-color: var(--pico-blue);
+    background: rgba(37, 99, 235, 0.14);
+  }
+  .glyph-24-10 { width: 32px; height: 14px; }
+  .glyph-21-9  { width: 30px; height: 14px; }
+  .glyph-16-10 { width: 24px; height: 16px; }
+  .glyph-16-9  { width: 26px; height: 15px; }
+  .glyph-fit   { width: 24px; height: 16px; border-style: dashed; }
+
+  .res-scale-tag {
+    font-family: var(--font-mono); font-size: 10.5px; font-weight: 700;
+    color: var(--ink-secondary);
+  }
+  .res-card.active .res-scale-tag,
+  .res-card.active .res-name { color: var(--pico-blue); }
+
+  .res-name {
+    font-size: 12.5px; font-weight: 650; color: var(--ink-primary);
+    display: flex; align-items: center; gap: 5px;
+  }
+  .res-dims {
+    font-family: var(--font-mono); font-size: 11px; color: var(--ink-secondary);
+  }
+  .res-dp {
+    font-family: var(--font-mono); font-size: 10px; color: var(--ink-muted);
+  }
+  .res-footer-note {
+    margin-top: 10px; padding-top: 9px;
+    border-top: 1px solid rgba(28, 30, 33, 0.08);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11.5px; color: var(--ink-secondary);
+  }
+
+  /* ============================================================
+     PANELS 2 & 3: EDIT HOST / ADD GLIFF HOST (2-COLUMN HORIZONTAL)
+     ============================================================ */
+  .editor-grid {
+    display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 20px;
+  }
+  .editor-grid.single-col {
+    grid-template-columns: 1fr;
+  }
+  .editor-col { display: flex; flex-direction: column; gap: 10px; }
+
+  .field-row { display: grid; grid-template-columns: 1fr 96px; gap: 8px; }
+  .field-row.equal { grid-template-columns: 1fr 1fr; }
+
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field-label {
+    font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em;
+    text-transform: uppercase; color: var(--ink-secondary);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .field-hint { font-size: 10px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--ink-muted); }
+
+  .crystal-input, .crystal-textarea {
+    width: 100%; border: 1px solid rgba(28, 30, 33, 0.12);
+    background: var(--glass-field); color: var(--ink-primary);
+    border-radius: var(--radius-field); font-family: var(--font-sans);
+    font-size: 13px; padding: 8px 12px;
+    transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+  }
+  .crystal-input.mono, .crystal-textarea.mono {
+    font-family: var(--font-mono); font-size: 11.5px;
+  }
+  .crystal-textarea { resize: none; height: 64px; line-height: 1.4; }
+  .crystal-input:focus, .crystal-textarea:focus {
+    outline: none; background: var(--glass-field-focus);
+    border-color: var(--pico-blue);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+  }
+
+  .mode-pills {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  }
+  .mode-pill {
+    appearance: none; border: 1px solid transparent; background: rgba(255, 255, 255, 0.44);
+    border-radius: 14px; padding: 8px 10px; cursor: pointer; text-align: left;
+    display: flex; flex-direction: column; gap: 2px;
+    transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+  }
+  .mode-pill:hover { background: var(--glass-pill-hover); }
+  .mode-pill.active {
+    background: rgba(255, 255, 255, 0.94);
+    border-color: rgba(37, 99, 235, 0.45);
+    box-shadow: 0 3px 10px rgba(37, 99, 235, 0.10);
+  }
+  .mode-pill-title { font-size: 12px; font-weight: 700; color: var(--ink-primary); }
+  .mode-pill.active .mode-pill-title { color: var(--pico-blue); }
+  .mode-pill-sub { font-family: var(--font-mono); font-size: 10px; color: var(--ink-secondary); }
+
+  .key-header-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .tofu-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 11px; border-radius: 14px;
+    background: rgba(255, 255, 255, 0.50);
+    font-size: 11px; color: var(--ink-secondary);
+  }
+  .tofu-fp {
+    font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-primary);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .keystore-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 7px 11px; border-radius: 14px;
+    background: rgba(22, 163, 74, 0.08);
+    color: #15803D; font-size: 11px; font-weight: 600;
+  }
+
+  .sheet-actions {
+    margin-top: 14px; padding-top: 12px;
+    border-top: 1px solid rgba(28, 30, 33, 0.09);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .sheet-actions-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+
+  /* Toast feedback inside stage */
+  .stage-toast {
+    position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+    background: rgba(255, 255, 255, 0.90); backdrop-filter: blur(16px);
+    color: var(--ink-primary); border: 1px solid rgba(255, 255, 255, 0.95);
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+    border-radius: 999px; padding: 6px 14px;
+    font-size: 12px; font-weight: 600; opacity: 0; pointer-events: none;
+    transition: opacity 180ms ease;
+  }
+  .stage-toast.show { opacity: 1; }
+
+  /* Design Spec Cards below Stage */
+  .spec-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px;
+  }
+  .spec-card {
+    background: rgba(255, 255, 255, 0.72);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    border-radius: 22px; padding: 18px 20px;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.06);
+  }
+  .spec-card h3 { font-size: 14px; font-weight: 700; margin-bottom: 8px; color: var(--ink-primary); }
+  .spec-card ul { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+  .spec-card li {
+    font-size: 12.5px; color: var(--ink-secondary); line-height: 1.45;
+    padding-left: 14px; position: relative;
+  }
+  .spec-card li::before {
+    content: "•"; position: absolute; left: 0; color: var(--pico-blue); font-weight: 700;
+  }
+  code {
+    font-family: var(--font-mono); font-size: 11px;
+    background: rgba(37, 99, 235, 0.08); color: var(--pico-blue);
+    padding: 1px 5px; border-radius: 6px;
+  }
+
+  @media (max-width: 960px) {
+    .res-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .editor-grid { grid-template-columns: 1fr; }
+    .spec-grid { grid-template-columns: 1fr; }
+    .wing-frame { display: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">G</div>
+    <div>
+      <div class="brand-title">gliff-space · Cloud Crystal Panels Redesign</div>
+      <div class="brand-sub">Remote Display Resolution · Edit Host · Add Gliff Host — Zero Main-Screen Overlap</div>
+    </div>
+  </div>
+  <div class="pill-badges">
+    <span class="badge accent">PICO Space Pro · OS 6.3</span>
+    <span class="badge">Bottom Augment (Below Screen)</span>
+    <span class="badge">Eye-Focus-Only Capsules</span>
+  </div>
+</header>
+
+<main class="page">
+  <section class="intro">
+    <div>
+      <h1>Detached Cloud Crystal Panels Below the Desktop</h1>
+      <p>
+        Replaces centered Android <code>AlertDialog</code> modals (which covered the middle remote desktop screen) with native PICO OS 6.3 translucent Cloud Crystal sheets anchored strictly below the bottom window edge (<code>NormalizedPoint3D.BottomFront</code>). Your middle desktop and Left/Right wings stay <strong>100% unobstructed</strong> while switching resolutions, editing the active host, or adding a new host.
+      </p>
+    </div>
+  </section>
+
+  <!-- INTERACTIVE SPATIAL PREVIEW STAGE -->
+  <section class="stage-card">
+    <div class="stage-controls">
+      <div class="control-group">
+        <span class="control-label">Active Panel</span>
+        <button class="crystal-btn" data-open="none" id="ctrl-none">None (Bar Only)</button>
+        <button class="crystal-btn is-active" data-open="resolution" id="ctrl-resolution">Remote Display Resolution</button>
+        <button class="crystal-btn" data-open="edit" id="ctrl-edit">Edit Host</button>
+        <button class="crystal-btn" data-open="add" id="ctrl-add">Add Gliff Host</button>
+      </div>
+      <div class="control-group">
+        <span class="control-label">Spatial Context</span>
+        <button class="crystal-btn" id="toggle-wings">Show Left &amp; Right Wings</button>
+      </div>
+    </div>
+
+    <div class="spatial-viewport">
+      <div class="stage-toast" id="stageToast">Applied 3840×1600 @ 2×</div>
+
+      <!-- SPATIAL WINDOWS ROW (100% UNOBSTRUCTED) -->
+      <div class="window-row">
+        <div class="wing-frame left hidden" id="wingLeft">
+          <div style="display:flex;justify-content:space-between;opacity:.8;"><span>gliff-2 · Left Wing</span><span>3840×1600</span></div>
+          <div style="flex:1;background:rgba(248,250,252,.12);border-radius:8px;padding:8px;">
+            ~/Projects/gliff-space<br>$ cargo test --workspace<br><span style="color:#86EFAC">8 passed; 0 failed</span>
+          </div>
+        </div>
+
+        <div class="main-desktop aspect-16-10" id="mainDesktop">
+          <div class="hypr-screen">
+            <div class="hypr-bar">
+              <span><strong>eDP-1</strong> · Omarchy Hyprland · WS 1</span>
+              <span class="hypr-live-pill" id="desktopModeLabel">3072×1920 @ 2× · 60 fps</span>
+            </div>
+            <div class="hypr-tiles">
+              <div class="hypr-tile">
+                <strong>nvim — SpatialControlAugment.kt</strong><br><br>
+                Augment(<br>
+                &nbsp;&nbsp;anchor = BottomFront,<br>
+                &nbsp;&nbsp;alignment = TopCenter,<br>
+                &nbsp;&nbsp;offset = DpOffset3D(0.dp, 24.dp, 16.dp),<br>
+                &nbsp;&nbsp;enableMaterialBackground = true,<br>
+                &nbsp;&nbsp;focusable = activePanel != NONE<br>
+                )
+              </div>
+              <div class="hypr-tile dark">
+                <span style="color:#93C5FD">$</span> gliff-server --stdio --output auto<br>
+                <span style="color:#86EFAC">VA-API H264 → c2.qti.low_latency</span><br>
+                decode: 3.4 ms · AES-128-GCM<br><br>
+                <span style="color:#FCD34D">Tip:</span> Notice 100% of this middle screen stays visible when you click <strong>Res</strong>, <strong>Config</strong>, or <strong>+ Host</strong> below!
+              </div>
+            </div>
+          </div>
+          <div class="unobstructed-tag">0% covered — Middle screen always clear</div>
+        </div>
+
+        <div class="wing-frame right hidden" id="wingRight">
+          <div style="display:flex;justify-content:space-between;opacity:.8;"><span>gliff-1 · Right Wing</span><span>3840×1600</span></div>
+          <div style="flex:1;background:rgba(248,250,252,.12);border-radius:8px;padding:8px;">
+            Browser · GitHub PRs<br>Docs · Live Logs<br><span style="color:#93C5FD">56 dp spatial gap</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 24dp CLEARANCE INDICATOR -->
+      <div class="clearance-zone">
+        <span class="clearance-line"></span>
+        <span>24 dp gap · Anchored strictly below BottomFront</span>
+        <span class="clearance-line"></span>
+      </div>
+
+      <!-- FLOATING BOTTOM CLOUD CRYSTAL AUGMENT -->
+      <div class="augment-stack">
+        <!-- Main Bottom Control Bar -->
+        <div class="augment-bar">
+          <button class="crystal-btn is-active">
+            <span class="status-dot"></span>
+            <span>Workstation (Mirror)</span>
+            <span style="opacity:.55;font-size:11px;">×</span>
+          </button>
+          <span class="crystal-divider"></span>
+          <span class="bar-stats" id="barStats">3072×1920 · 60 fps · 14.2 Mbps · GPU→H264</span>
+          <button class="crystal-btn is-active" data-open="resolution" id="bar-res">3072×1920</button>
+          <button class="crystal-btn is-active">Super ✓</button>
+          <button class="crystal-btn is-active">Audio ✓</button>
+          <button class="crystal-btn">Capture</button>
+          <span class="crystal-divider"></span>
+          <button class="crystal-btn" data-open="edit" id="bar-config">Config</button>
+          <button class="crystal-btn" data-open="add" id="bar-add">+ Host</button>
+          <button class="crystal-btn">New Window</button>
+          <button class="crystal-btn" data-open="none" title="Collapse">▾</button>
+        </div>
+
+        <!-- ================================================
+             SHEET 1: REMOTE DISPLAY RESOLUTION
+             ================================================ -->
+        <div class="augment-sheet compact-width" id="sheet-resolution">
+          <div class="sheet-header">
+            <div class="sheet-title-wrap">
+              <span class="sheet-title">Remote Display Resolution</span>
+              <span class="sheet-sub" id="resCurrentSub">Active: Computer Native · 3072×1920 @ 2×</span>
+            </div>
+            <div class="sheet-header-right">
+              <span class="badge" style="font-size:10.5px;">Live resize — click any preset</span>
+              <button class="crystal-btn" data-open="none" aria-label="Close">×</button>
+            </div>
+          </div>
+
+          <div class="res-grid" id="resGrid">
+            <button class="res-card" data-aspect="aspect-24-10" data-label="3840×1600" data-desc="4K Ultrawide · 3840×1600 @ 2×">
+              <div class="res-card-top">
+                <div class="aspect-glyph glyph-24-10"></div>
+                <span class="res-scale-tag">2×</span>
+              </div>
+              <div class="res-name">4K Ultrawide</div>
+              <div class="res-dims">3840 × 1600</div>
+              <div class="res-dp">1920×800 dp · 24:10</div>
+            </button>
+
+            <button class="res-card" data-aspect="aspect-24-10" data-label="3840×1600" data-desc="4K Ultrawide · 3840×1600 @ 1.5×">
+              <div class="res-card-top">
+                <div class="aspect-glyph glyph-24-10"></div>
+                <span class="res-scale-tag">1.5×</span>
+              </div>
+              <div class="res-name">4K Ultrawide Wide</div>
+              <div class="res-dims">3840 × 1600</div>
+              <div class="res-dp">2560×1066 dp · 24:10</div>
+            </button>
+
+            <button class="res-card" data-aspect="aspect-21-9" data-label="3440×1440" data-desc="UWQHD Ultrawide · 3440×1440 @ 1.5×">
+              <div class="res-card-top">
+                <div class="aspect-glyph glyph-21-9"></div>
+                <span class="res-scale-tag">1.5×</span>
+              </div>
+              <div class="res-name">UWQHD Ultrawide</div>
+              <div class="res-dims">3440 × 1440</div>
+              <div class="res-dp">2293×960 dp · 21:9</div>
+            </button>
+
+            <button class="res-card active" data-aspect="aspect-16-10" data-label="3072×1920" data-desc="Computer Native · 3072×1920 @ 2×">
+              <div class="res-card-top">
+                <div class="aspect-glyph glyph-16-10"></div>
+                <span class="res-scale-tag">2× ✓</span>
+              </div>
+              <div class="res-name">Computer Native</div>
+              <div class="res-dims">3072 × 1920</div>
+              <div class="res-dp">1536×960 dp · 16:10</div>
+            </button>
+
+            <button class="res-card" data-aspect="aspect-16-10" data-label="2560×1600" data-desc="HiDPI 16:10 · 2560×1600 @ 1.5×">
+              <div class="res-card-top">
+                <div class="aspect-glyph glyph-16-10"></div>
+                <span class="res-scale-tag">1.5×</span>
+              </div>
+              <div class="res-name">HiDPI 16:10</div>
+              <div class="res-dims">2560 × 1600</div>
+              <div class="res-dp">1706×1066 dp · 16:10</div>
+            </button>
+
+            <button class="res-card" data-aspect="aspect-16-9" data-label="1920×1080" data-desc="Full HD · 1920×1080 @ 1×">
+              <div class="res-card-top">
+                <div class="aspect-glyph glyph-16-9"></div>
+                <span class="res-scale-tag">1×</span>
+              </div>
+              <div class="res-name">Full HD 16:9</div>
+              <div class="res-dims">1920 × 1080</div>
+              <div class="res-dp">1920×1080 dp · 16:9</div>
+            </button>
+
+            <button class="res-card" data-aspect="aspect-fit" data-label="Fit" data-desc="Fit Spatial Window · Dynamic @ 1×" style="grid-column: span 2;">
+              <div class="res-card-top">
+                <div class="aspect-glyph glyph-fit"></div>
+                <span class="res-scale-tag">Dynamic 1×</span>
+              </div>
+              <div class="res-name">Fit Spatial Window</div>
+              <div class="res-dims">Matches window corner drag</div>
+              <div class="res-dp">Auto-resizes headless Hyprland output as you drag</div>
+            </button>
+          </div>
+
+          <div class="res-footer-note">
+            <span>Eye-focus reveals frosted white capsule · Active preset highlighted in PICO Blue</span>
+            <span><code>focusable = false</code> (keyboard stays on Hyprland)</span>
+          </div>
+        </div>
+
+        <!-- ================================================
+             SHEET 2: EDIT HOST (WIDE 2-COLUMN CLOUD CRYSTAL)
+             ================================================ -->
+        <div class="augment-sheet editor-width hidden" id="sheet-edit">
+          <div class="sheet-header">
+            <div class="sheet-title-wrap">
+              <span class="sheet-title">Edit Host</span>
+              <span class="sheet-sub">Workstation (Mirror) · linuxuser@192.168.1.42:22</span>
+            </div>
+            <div class="sheet-header-right">
+              <div class="seg-group" id="editTransportSeg">
+                <button class="seg-btn active" data-transport="ssh">SSH</button>
+                <button class="seg-btn" data-transport="tcp">TCP Dev</button>
+              </div>
+              <button class="crystal-btn" data-open="none" aria-label="Close">×</button>
+            </div>
+          </div>
+
+          <div class="editor-grid" id="editGrid">
+            <!-- Left Column: Connection & Display Mode -->
+            <div class="editor-col">
+              <div class="field">
+                <label class="field-label">Profile Name</label>
+                <input class="crystal-input" type="text" value="Workstation (Mirror)" />
+              </div>
+
+              <div class="field-row">
+                <div class="field">
+                  <label class="field-label">Host / IP</label>
+                  <input class="crystal-input mono" type="text" value="192.168.1.42" />
+                </div>
+                <div class="field">
+                  <label class="field-label">Port</label>
+                  <input class="crystal-input mono" id="editPort" type="text" value="22" />
+                </div>
+              </div>
+
+              <div class="field edit-ssh-only">
+                <label class="field-label">SSH Username</label>
+                <input class="crystal-input mono" type="text" value="linuxuser" />
+              </div>
+
+              <div class="field edit-ssh-only">
+                <label class="field-label">Display Mode <span class="field-hint">Auto-syncs remote command</span></label>
+                <div class="mode-pills" id="editModePills">
+                  <button type="button" class="mode-pill active" data-mode="mirror">
+                    <span class="mode-pill-title">Mirror Screen ✓</span>
+                    <span class="mode-pill-sub">--output auto · laptop stays on</span>
+                  </button>
+                  <button type="button" class="mode-pill" data-mode="headless">
+                    <span class="mode-pill-title">Headless 4K</span>
+                    <span class="mode-pill-sub">--headless · 3840×1600 @ 2×</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="field edit-ssh-only">
+                <label class="field-label">Remote Command</label>
+                <input class="crystal-input mono" id="editCmd" type="text" value="gliff-server --stdio --output auto" />
+              </div>
+            </div>
+
+            <!-- Right Column: Authentication & TOFU Pin -->
+            <div class="editor-col edit-ssh-only">
+              <div class="key-header-bar">
+                <div class="seg-group" id="editAuthSeg">
+                  <button class="seg-btn active" data-auth="key">SSH Key</button>
+                  <button class="seg-btn" data-auth="password">Password</button>
+                </div>
+                <button class="crystal-btn is-active" id="editImportBtn">Import Key File…</button>
+              </div>
+
+              <div class="field" id="editKeyFields">
+                <label class="field-label">Private Key (OpenSSH / PEM) <span class="field-hint">Ed25519 loaded</span></label>
+                <textarea class="crystal-textarea mono">-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW…
+-----END OPENSSH PRIVATE KEY-----</textarea>
+                <div class="field" style="margin-top:6px;">
+                  <label class="field-label">Key Passphrase <span class="field-hint">Optional</span></label>
+                  <input class="crystal-input" type="password" placeholder="Leave blank if unencrypted" />
+                </div>
+              </div>
+
+              <div class="field hidden" id="editPassFields" style="display:none;">
+                <label class="field-label">SSH Password</label>
+                <input class="crystal-input" type="password" placeholder="Enter SSH password" />
+                <span style="font-size:11px;color:var(--ink-secondary);line-height:1.4;margin-top:4px;">
+                  Stored encrypted at rest via Android Keystore AES-256-GCM. Public-key auth is tried first when a key is present.
+                </span>
+              </div>
+
+              <div class="tofu-bar" id="tofuBar">
+                <div style="min-width:0;">
+                  <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--ink-secondary);">Pinned Host Key (TOFU)</div>
+                  <div class="tofu-fp" id="tofuFp">SHA256:9xK4b8L1pQ7vR2mN0wT5yF8cE3dA6hJ1kU4sZ2mQ</div>
+                </div>
+                <button class="crystal-btn" id="resetTofuBtn">Reset Pin</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="sheet-actions">
+            <button class="crystal-btn is-danger" id="deleteHostBtn">Delete Host</button>
+            <div class="sheet-actions-right">
+              <button class="crystal-btn" data-open="none">Cancel</button>
+              <button class="crystal-btn is-primary" id="editSaveBtn">Save &amp; Connect</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ================================================
+             SHEET 3: ADD GLIFF HOST (WIDE 2-COLUMN CLOUD CRYSTAL)
+             ================================================ -->
+        <div class="augment-sheet editor-width hidden" id="sheet-add">
+          <div class="sheet-header">
+            <div class="sheet-title-wrap">
+              <span class="sheet-title">Add Gliff Host</span>
+              <span class="sheet-sub">New Omarchy / Hyprland remote desktop connection</span>
+            </div>
+            <div class="sheet-header-right">
+              <div class="seg-group" id="addTransportSeg">
+                <button class="seg-btn active" data-transport="ssh">SSH</button>
+                <button class="seg-btn" data-transport="tcp">TCP Dev</button>
+              </div>
+              <button class="crystal-btn" data-open="none" aria-label="Close">×</button>
+            </div>
+          </div>
+
+          <div class="editor-grid" id="addGrid">
+            <!-- Left Column -->
+            <div class="editor-col">
+              <div class="field">
+                <label class="field-label">Profile Name <span class="field-hint">Optional label</span></label>
+                <input class="crystal-input" type="text" placeholder="e.g. Workstation (Headless 4K)" />
+              </div>
+
+              <div class="field-row">
+                <div class="field">
+                  <label class="field-label">Host / IP</label>
+                  <input class="crystal-input mono" type="text" placeholder="192.168.1.42 or tailscale-host" />
+                </div>
+                <div class="field">
+                  <label class="field-label">Port</label>
+                  <input class="crystal-input mono" id="addPort" type="text" value="22" />
+                </div>
+              </div>
+
+              <div class="field add-ssh-only">
+                <label class="field-label">SSH Username</label>
+                <input class="crystal-input mono" type="text" placeholder="linuxuser" />
+              </div>
+
+              <div class="field add-ssh-only">
+                <label class="field-label">Display Mode</label>
+                <div class="mode-pills" id="addModePills">
+                  <button type="button" class="mode-pill" data-mode="mirror">
+                    <span class="mode-pill-title">Mirror Screen</span>
+                    <span class="mode-pill-sub">--output auto · laptop stays on</span>
+                  </button>
+                  <button type="button" class="mode-pill active" data-mode="headless">
+                    <span class="mode-pill-title">Headless 4K ✓</span>
+                    <span class="mode-pill-sub">--headless · 3840×1600 @ 2×</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="field add-ssh-only">
+                <label class="field-label">Remote Command</label>
+                <input class="crystal-input mono" id="addCmd" type="text" value="gliff-server --stdio --headless" />
+              </div>
+            </div>
+
+            <!-- Right Column -->
+            <div class="editor-col add-ssh-only">
+              <div class="key-header-bar">
+                <div class="seg-group" id="addAuthSeg">
+                  <button class="seg-btn active" data-auth="key">SSH Key</button>
+                  <button class="seg-btn" data-auth="password">Password</button>
+                </div>
+                <button class="crystal-btn is-active" id="addImportBtn">Import Key File…</button>
+              </div>
+
+              <div class="field" id="addKeyFields">
+                <label class="field-label">Private Key (OpenSSH / PEM)</label>
+                <textarea class="crystal-textarea mono" placeholder="Paste -----BEGIN OPENSSH PRIVATE KEY----- or tap Import Key File…"></textarea>
+                <div class="field" style="margin-top:6px;">
+                  <label class="field-label">Key Passphrase <span class="field-hint">Optional</span></label>
+                  <input class="crystal-input" type="password" placeholder="Leave blank if unencrypted" />
+                </div>
+              </div>
+
+              <div class="field" id="addPassFields" style="display:none;">
+                <label class="field-label">SSH Password</label>
+                <input class="crystal-input" type="password" placeholder="Enter SSH password" />
+              </div>
+
+              <div class="keystore-pill">
+                <span>●</span>
+                <span>Credentials encrypted at rest with Android Keystore AES-256-GCM · Host key pinned on first connect (TOFU)</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="sheet-actions">
+            <span style="font-size:11px;color:var(--ink-secondary);"><code>focusable = true</code> while editing · restores desktop focus on close</span>
+            <div class="sheet-actions-right">
+              <button class="crystal-btn" data-open="none">Cancel</button>
+              <button class="crystal-btn" id="addSaveOnlyBtn">Save</button>
+              <button class="crystal-btn is-primary" id="addSaveConnectBtn">Save &amp; Connect</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- IMPLEMENTATION ARCHITECTURE NOTES -->
+  <section class="spec-grid">
+    <div class="spec-card">
+      <h3>Zero Main-Screen Override</h3>
+      <ul>
+        <li>All 3 panels render inside the floating bottom <code>Augment</code> (<code>NormalizedPoint3D.BottomFront</code>, <code>AugmentContentAlignment.TopCenter</code>, <code>offset = DpOffset3D(0.dp, 24.dp, 16.dp)</code>).</li>
+        <li>Neither the middle remote desktop nor Left/Right wing windows (<code>gliff_wing_left</code> / <code>gliff_wing_right</code>) are ever covered.</li>
+        <li>Replaces opaque Android <code>MaterialAlertDialogBuilder</code> modals completely.</li>
+      </ul>
+    </div>
+    <div class="spec-card">
+      <h3>Cloud Crystal &amp; Eye-Focus Rules</h3>
+      <ul>
+        <li>Transparent root on <code>enableMaterialBackground = true</code> (<code>32.dp</code> radius) so PICO OS 6.3 native frosted glass refracts cleanly.</li>
+        <li>All buttons, tabs, and resolution cards use <code>Modifier.spatialHoverEffect</code> + <code>SpatialHoverEffectGroup</code> so only the eye-focused item shows a frosted white <code>#EBFFFFFF</code> capsule.</li>
+        <li>Active state uses PICO interaction blue (<code>#2563EB</code>) instead of permanent filled pills.</li>
+      </ul>
+    </div>
+    <div class="spec-card">
+      <h3>Keyboard &amp; Focus Handoff</h3>
+      <ul>
+        <li><strong>Control Bar &amp; Resolution Panel:</strong> <code>focusable = false</code> so Hyprland keeps Super/keyboard focus while you test resolutions live.</li>
+        <li><strong>Edit Host &amp; Add Host Panels:</strong> Toggle <code>Augment(focusable = true)</code> + pause <code>GliffKeyCaptureService</code> while open so hardware &amp; virtual keyboards type cleanly into fields.</li>
+        <li>Closing any panel immediately returns <code>focusable = false</code> and restores desktop surface focus.</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<script>
+  const sheets = {
+    resolution: document.getElementById('sheet-resolution'),
+    edit: document.getElementById('sheet-edit'),
+    add: document.getElementById('sheet-add'),
+  };
+  const topBtns = {
+    none: document.getElementById('ctrl-none'),
+    resolution: document.getElementById('ctrl-resolution'),
+    edit: document.getElementById('ctrl-edit'),
+    add: document.getElementById('ctrl-add'),
+  };
+  const barBtns = {
+    resolution: document.getElementById('bar-res'),
+    edit: document.getElementById('bar-config'),
+    add: document.getElementById('bar-add'),
+  };
+  const toastEl = document.getElementById('stageToast');
+  let toastTimer = null;
+
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+  }
+
+  function openPanel(name) {
+    for (const [key, el] of Object.entries(sheets)) {
+      el.classList.toggle('hidden', key !== name);
+    }
+    for (const [key, btn] of Object.entries(topBtns)) {
+      btn.classList.toggle('is-active', key === name);
+    }
+    for (const [key, btn] of Object.entries(barBtns)) {
+      btn.classList.toggle('is-active', key === name);
+    }
+    // Reset 2-tap delete confirm when switching panels
+    resetDeleteBtn();
+  }
+
+  document.querySelectorAll('[data-open]').forEach(btn => {
+    btn.addEventListener('click', () => openPanel(btn.dataset.open));
+  });
+
+  // Toggle Left/Right Wings preview
+  const toggleWingsBtn = document.getElementById('toggle-wings');
+  let wingsVisible = false;
+  toggleWingsBtn.addEventListener('click', () => {
+    wingsVisible = !wingsVisible;
+    document.getElementById('wingLeft').classList.toggle('hidden', !wingsVisible);
+    document.getElementById('wingRight').classList.toggle('hidden', !wingsVisible);
+    toggleWingsBtn.classList.toggle('is-active', wingsVisible);
+    toggleWingsBtn.textContent = wingsVisible ? 'Hide Left & Right Wings' : 'Show Left & Right Wings';
+  });
+
+  // Resolution preset live preview
+  const mainDesktop = document.getElementById('mainDesktop');
+  const desktopModeLabel = document.getElementById('desktopModeLabel');
+  const resCurrentSub = document.getElementById('resCurrentSub');
+  const barStats = document.getElementById('barStats');
+  const barRes = document.getElementById('bar-res');
+
+  document.querySelectorAll('#resGrid .res-card').forEach(card => {
+    card.addEventListener('click', () => {
+      document.querySelectorAll('#resGrid .res-card').forEach(c => {
+        c.classList.remove('active');
+        const tag = c.querySelector('.res-scale-tag');
+        tag.textContent = tag.textContent.replace(' ✓', '');
+      });
+      card.classList.add('active');
+      const tag = card.querySelector('.res-scale-tag');
+      if (!tag.textContent.includes('✓')) tag.textContent += ' ✓';
+
+      mainDesktop.className = 'main-desktop ' + card.dataset.aspect;
+      resCurrentSub.textContent = 'Active: ' + card.dataset.desc;
+      desktopModeLabel.textContent = card.dataset.desc.split('· ')[1] + ' · 60 fps';
+      barRes.textContent = card.dataset.label;
+      barStats.textContent = `${card.dataset.label} · 60 fps · 14.2 Mbps · GPU→H264`;
+      showToast('Resized live to ' + card.dataset.desc);
+    });
+  });
+
+  // Generic helper for Edit / Add sheet interactive state
+  function wireHostSheet(prefix) {
+    const sheet = document.getElementById(`sheet-${prefix}`);
+    const grid = document.getElementById(`${prefix}Grid`);
+    const portInput = document.getElementById(`${prefix}Port`);
+    const cmdInput = document.getElementById(`${prefix}Cmd`);
+    const sshOnly = sheet.querySelectorAll(`.${prefix}-ssh-only`);
+
+    // Transport toggle (SSH vs TCP Dev)
+    document.querySelectorAll(`#${prefix}TransportSeg .seg-btn`).forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll(`#${prefix}TransportSeg .seg-btn`).forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const isTcp = btn.dataset.transport === 'tcp';
+        sshOnly.forEach(el => el.style.display = isTcp ? 'none' : '');
+        grid.classList.toggle('single-col', isTcp);
+        sheet.classList.toggle('tcp-width', isTcp);
+        sheet.classList.toggle('editor-width', !isTcp);
+        if (isTcp && (portInput.value === '22' || portInput.value === '')) portInput.value = '9000';
+        if (!isTcp && (portInput.value === '9000' || portInput.value === '')) portInput.value = '22';
+      });
+    });
+
+    // Mirror vs Headless toggle
+    document.querySelectorAll(`#${prefix}ModePills .mode-pill`).forEach(pill => {
+      pill.addEventListener('click', () => {
+        document.querySelectorAll(`#${prefix}ModePills .mode-pill`).forEach(p => {
+          p.classList.remove('active');
+          const t = p.querySelector('.mode-pill-title');
+          t.textContent = t.textContent.replace(' ✓', '');
+        });
+        pill.classList.add('active');
+        const t = pill.querySelector('.mode-pill-title');
+        if (!t.textContent.includes('✓')) t.textContent += ' ✓';
+        cmdInput.value = pill.dataset.mode === 'headless'
+          ? 'gliff-server --stdio --headless'
+          : 'gliff-server --stdio --output auto';
+      });
+    });
+
+    // Auth toggle (SSH Key vs Password)
+    const keyFields = document.getElementById(`${prefix}KeyFields`);
+    const passFields = document.getElementById(`${prefix}PassFields`);
+    const importBtn = document.getElementById(`${prefix}ImportBtn`);
+    document.querySelectorAll(`#${prefix}AuthSeg .seg-btn`).forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll(`#${prefix}AuthSeg .seg-btn`).forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const isKey = btn.dataset.auth === 'key';
+        keyFields.style.display = isKey ? '' : 'none';
+        passFields.style.display = isKey ? 'none' : '';
+        importBtn.style.visibility = isKey ? 'visible' : 'hidden';
+      });
+    });
+
+    importBtn.addEventListener('click', () => showToast('Opens Android document picker for SSH private key'));
+  }
+
+  wireHostSheet('edit');
+  wireHostSheet('add');
+
+  // TOFU pin reset
+  document.getElementById('resetTofuBtn').addEventListener('click', () => {
+    document.getElementById('tofuFp').textContent = 'Host key pin cleared — will trust on next connect';
+    showToast('Host key pin cleared');
+  });
+
+  // 2-tap Delete confirmation
+  const deleteBtn = document.getElementById('deleteHostBtn');
+  let armedDelete = false;
+  function resetDeleteBtn() {
+    armedDelete = false;
+    deleteBtn.textContent = 'Delete Host';
+  }
+  deleteBtn.addEventListener('click', () => {
+    if (!armedDelete) {
+      armedDelete = true;
+      deleteBtn.textContent = 'Confirm Delete?';
+    } else {
+      resetDeleteBtn();
+      openPanel('none');
+      showToast('Host profile deleted');
+    }
+  });
+
+  document.getElementById('editSaveBtn').addEventListener('click', () => {
+    openPanel('none');
+    showToast('Saved profile & reconnecting…');
+  });
+  document.getElementById('addSaveOnlyBtn').addEventListener('click', () => {
+    openPanel('none');
+    showToast('Saved new host profile');
+  });
+  document.getElementById('addSaveConnectBtn').addEventListener('click', () => {
+    openPanel('none');
+    showToast('Saved & connecting to new host…');
+  });
+</script>
+</body>
+</html>

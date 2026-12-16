@@ -66,7 +66,8 @@ data class ControlBarUiState(
     val pointerCaptured: Boolean = false,
     val leftWingOpen: Boolean = false,
     val rightWingOpen: Boolean = false,
-    val collapsed: Boolean = false
+    val collapsed: Boolean = false,
+    val activePanel: ActiveBottomPanel = ActiveBottomPanel.NONE
 )
 
 // Native PICO OS 6.3 Cloud Crystal day-theme colors matching system Settings UI.
@@ -284,7 +285,7 @@ private fun ExpandedBar(
         if (state.isConnected) {
             EyeHoverPill(
                 label = state.resolutionLabel,
-                active = false,
+                active = state.activePanel == ActiveBottomPanel.RESOLUTION,
                 onClick = onResolutionClick
             )
             EyeHoverPill(
@@ -310,13 +311,13 @@ private fun ExpandedBar(
         if (state.hasActiveTab) {
             EyeHoverPill(
                 label = "Config",
-                active = false,
+                active = state.activePanel == ActiveBottomPanel.EDIT_HOST,
                 onClick = onConfigClick
             )
         }
         EyeHoverPill(
             label = "+ Host",
-            active = false,
+            active = state.activePanel == ActiveBottomPanel.ADD_HOST,
             onClick = onAddHostClick
         )
         if (pickingWindowSide) {
