@@ -31,6 +31,7 @@ data class StreamGeometry(
 
 interface SessionTabListener {
     fun onTabStateChanged(tab: SessionTab)
+    fun onTabStatsChanged(tab: SessionTab) {}
     fun onTabHostKeyFingerprint(tab: SessionTab, fingerprint: String)
     fun onTabStreamConfig(tab: SessionTab, geometry: StreamGeometry)
     fun onTabVideoFrame(tab: SessionTab, frameId: Long, ptsUs: Long, keyframe: Boolean, data: ByteBuffer): Boolean
@@ -214,7 +215,7 @@ class SessionTab(
             override fun onStats(fps: Float, mbit: Float) {
                 this@SessionTab.fps = fps
                 this@SessionTab.mbit = mbit
-                listener.onTabStateChanged(this@SessionTab)
+                listener.onTabStatsChanged(this@SessionTab)
             }
 
             override fun onError(code: Int, message: String, fatal: Boolean) {

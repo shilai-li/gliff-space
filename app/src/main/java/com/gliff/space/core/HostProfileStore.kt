@@ -110,11 +110,16 @@ data class HostProfile(
  */
 class HostProfileStore(context: Context) {
     private val file = File(context.filesDir, "host_profiles.json")
+    private var cachedProfiles: List<HostProfile>? = null
 
     @Synchronized
     fun loadAll(): List<HostProfile> {
-        if (!file.exists()) return emptyList()
-        return runCatching {
+        cachedProfiles?.let { return it }
+        if (!file.exists()) {
+            cachedProfiles = emptyList()
+            return emptyList()
+        }
+        val loaded = runCatching {
             val raw = file.readText()
             val wasEncrypted = ProfileCrypto.isEncrypted(raw)
             val json = if (wasEncrypted) {
@@ -168,6 +173,8 @@ class HostProfileStore(context: Context) {
         }.onFailure { err ->
             Log.e(TAG, "Failed to load saved host profiles", err)
         }.getOrDefault(emptyList())
+        cachedProfiles = loaded
+        return loaded
     }
 
     @Synchronized
@@ -230,6 +237,7 @@ class HostProfileStore(context: Context) {
         val tmp = File(file.parentFile, "${file.name}.tmp")
         tmp.writeText(payload)
         tmp.renameTo(file)
+        cachedProfiles = profiles.toList()
     }
 
     private fun getOrCreateKey(): SecretKey? = runCatching {

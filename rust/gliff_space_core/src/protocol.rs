@@ -1,6 +1,8 @@
 //! Gliff client protocol session loop reusing `gliff_proto` and `gliff_transport::Framed`.
 
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Result};
 use bytes::Bytes;
@@ -21,6 +23,10 @@ const MAX_CLIPBOARD_CHUNK: usize = gliff_proto::clipboard::CHUNK;
 /// 48 kHz * 2 channels * 2 bytes/sample = 192,000 B/s; 20 ms = 3,840 bytes (4-byte stereo frame aligned).
 const AUDIO_FRAME_BYTES: usize = 4;
 const AUDIO_READ_BUF_BYTES: usize = 3840;
+/// Cap in-flight video frames queued between Tokio and JNI so brief Surface throttling never
+/// builds up hidden multi-frame latency; stale non-keyframes are dropped with immediate FrameAck.
+const MAX_QUEUED_VIDEO_FRAMES: usize = 3;
+const BACKPRESSURE_KEYFRAME_COOLDOWN: Duration = Duration::from_millis(400);
 
 /// Configuration for a single client session.
 #[derive(Debug, Clone)]
@@ -144,18 +150,20 @@ pub async fn run_session(
     cmd_rx: UnboundedReceiver<SessionCommand>,
     event_tx: UnboundedSender<SessionEvent>,
 ) {
-    run_session_with_audio(cfg, cmd_rx, None, event_tx, None).await;
+    run_session_with_audio(cfg, cmd_rx, None, None, event_tx, None).await;
 }
 
 pub async fn run_session_with_audio(
     cfg: SessionConfig,
     cmd_rx: UnboundedReceiver<SessionCommand>,
     fast_ack_rx: Option<UnboundedReceiver<(u64, u64)>>,
+    pending_video: Option<Arc<AtomicUsize>>,
     event_tx: UnboundedSender<SessionEvent>,
     audio_tx: Option<Sender<Bytes>>,
 ) {
     let _ = event_tx.send(SessionEvent::Connecting);
-    let connected = match transport::connect(&cfg.transport).await {
+    let probe_monitor = cfg.initial_width == 0 && cfg.initial_height == 0;
+    let connected = match transport::connect(&cfg.transport, probe_monitor).await {
         Ok(c) => c,
         Err(e) => {
             let _ = event_tx.send(SessionEvent::Error {
@@ -187,6 +195,7 @@ pub async fn run_session_with_audio(
         cfg,
         cmd_rx,
         fast_ack_rx,
+        pending_video,
         &event_tx,
         connected.audio_spawner,
         audio_tx,
@@ -229,7 +238,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    run_protocol_with_audio(rd, wr, cfg, cmd_rx, None, event_tx, None, None).await
+    run_protocol_with_audio(rd, wr, cfg, cmd_rx, None, None, event_tx, None, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -239,6 +248,7 @@ async fn run_protocol_with_audio<R, W>(
     cfg: SessionConfig,
     mut cmd_rx: UnboundedReceiver<SessionCommand>,
     fast_ack_rx: Option<UnboundedReceiver<(u64, u64)>>,
+    pending_video: Option<Arc<AtomicUsize>>,
     event_tx: &UnboundedSender<SessionEvent>,
     audio_spawner: Option<SshAudioSpawner>,
     audio_tx: Option<Sender<Bytes>>,
@@ -441,20 +451,74 @@ where
 
     let mut clipboard = TextClipboardEngine::default();
     let mut audio_task: Option<tokio::task::JoinHandle<()>> = None;
-    let mut software_cursor_guard = if !headless {
-        if let Some(spawner) = audio_spawner.as_ref() {
-            spawner.enable_software_cursor_for_mirror().await
-        } else {
-            None
-        }
+    // Enable Hyprland software-composited cursor concurrently for Mirror mode so video frames
+    // begin rendering immediately without blocking time-to-first-frame on an extra SSH round-trip.
+    let mut software_cursor_guard: Option<transport::SoftwareCursorGuard> = None;
+    let mut pending_cursor_guard_rx: Option<
+        tokio::sync::oneshot::Receiver<Option<transport::SoftwareCursorGuard>>,
+    > = if !headless {
+        audio_spawner.clone().map(|spawner| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let guard = spawner.enable_software_cursor_for_mirror().await;
+                if let Err(Some(g)) = tx.send(guard) {
+                    // Session already ended before the guard arrived; restore Hyprland immediately.
+                    g.close().await;
+                }
+            });
+            rx
+        })
     } else {
         None
     };
     let mut frames_since = 0u32;
     let mut bytes_since = 0u64;
     let mut last_stats = Instant::now();
+    let mut last_backpressure_kf: Option<Instant> = None;
+    let mut pending_cmd: Option<SessionCommand> = None;
 
     loop {
+        if let Some(ref mut rx) = pending_cursor_guard_rx {
+            if let Ok(maybe_guard) = rx.try_recv() {
+                if let Some(guard) = maybe_guard {
+                    software_cursor_guard = Some(guard);
+                    // Immediately hide any synthetic overlay cursor now that Hyprland is baking
+                    // the real native cursor directly into the Mirror H.264 frames.
+                    let _ = event_tx.send(SessionEvent::CursorPos {
+                        x: 0.0,
+                        y: 0.0,
+                        shape_id: 0,
+                        visible: false,
+                    });
+                }
+                pending_cursor_guard_rx = None;
+            }
+        }
+
+        let next_cmd = if let Some(cmd) = pending_cmd.take() {
+            Some(cmd)
+        } else {
+            None
+        };
+
+        if let Some(cmd) = next_cmd {
+            if handle_session_command(
+                cmd,
+                &mut cmd_rx,
+                &mut pending_cmd,
+                server_locks,
+                &out_tx,
+                &mut clipboard,
+                &mut audio_task,
+                &audio_spawner,
+                event_tx,
+                &audio_tx,
+            ) {
+                break;
+            }
+            continue;
+        }
+
         tokio::select! {
             read = reader.read_msg::<ServerMsg>() => {
                 let msg = match read {
@@ -478,13 +542,12 @@ where
                         bytes_since += u64::from(data_len) + u64::from(aux_len);
                         frames_since += 1;
 
-                        let _ = event_tx.send(SessionEvent::VideoFrame {
-                            frame_id,
-                            pts_us,
-                            keyframe,
-                            data: main,
-                        });
-                        if cfg.auto_ack_frames {
+                        let drop_stale = !keyframe
+                            && pending_video
+                                .as_ref()
+                                .is_some_and(|c| c.load(Ordering::Acquire) >= MAX_QUEUED_VIDEO_FRAMES);
+                        if drop_stale {
+                            // Keep latency bounded and gliff-server's credit window moving.
                             let _ = out_tx.send((
                                 ClientMsg::FrameAck {
                                     frame_id,
@@ -492,6 +555,38 @@ where
                                 },
                                 Bytes::new(),
                             ));
+                            let should_req = last_backpressure_kf
+                                .is_none_or(|t| t.elapsed() >= BACKPRESSURE_KEYFRAME_COOLDOWN);
+                            if should_req {
+                                last_backpressure_kf = Some(Instant::now());
+                                let _ = out_tx.send((ClientMsg::RequestKeyframe, Bytes::new()));
+                            }
+                        } else {
+                            if let Some(ref c) = pending_video {
+                                c.fetch_add(1, Ordering::AcqRel);
+                            }
+                            if event_tx
+                                .send(SessionEvent::VideoFrame {
+                                    frame_id,
+                                    pts_us,
+                                    keyframe,
+                                    data: main,
+                                })
+                                .is_err()
+                            {
+                                if let Some(ref c) = pending_video {
+                                    c.fetch_sub(1, Ordering::AcqRel);
+                                }
+                            }
+                            if cfg.auto_ack_frames {
+                                let _ = out_tx.send((
+                                    ClientMsg::FrameAck {
+                                        frame_id,
+                                        decoded_at_ms: now_ms(),
+                                    },
+                                    Bytes::new(),
+                                ));
+                            }
                         }
                     }
                     ServerMsg::StreamConfig {
@@ -613,81 +708,23 @@ where
             }
             cmd = cmd_rx.recv() => {
                 match cmd {
-                    Some(SessionCommand::Resize { width, height, scale }) => {
-                        let w = (width & !1).clamp(64, MAX_DECODE_SIDE);
-                        let h = (height & !1).clamp(64, MAX_DECODE_SIDE);
-                        let _ = out_tx.send((
-                            ClientMsg::Resize {
-                                width: w,
-                                height: h,
-                                scale: scale.clamp(0.5, 4.0),
-                            },
-                            Bytes::new(),
-                        ));
-                    }
-                    Some(SessionCommand::Key { keycode, pressed }) => {
-                        let _ = out_tx.send((ClientMsg::Key { keycode, pressed }, Bytes::new()));
-                    }
-                    Some(SessionCommand::Locks { caps, num }) => {
-                        if server_locks {
-                            let _ = out_tx.send((ClientMsg::Locks { caps, num }, Bytes::new()));
+                    Some(cmd) => {
+                        if handle_session_command(
+                            cmd,
+                            &mut cmd_rx,
+                            &mut pending_cmd,
+                            server_locks,
+                            &out_tx,
+                            &mut clipboard,
+                            &mut audio_task,
+                            &audio_spawner,
+                            event_tx,
+                            &audio_tx,
+                        ) {
+                            break;
                         }
                     }
-                    Some(SessionCommand::PointerMotion { x, y }) => {
-                        let _ = out_tx.send((ClientMsg::PointerMotion { x, y }, Bytes::new()));
-                    }
-                    Some(SessionCommand::PointerButton { button, pressed }) => {
-                        let _ = out_tx.send((ClientMsg::PointerButton { button, pressed }, Bytes::new()));
-                    }
-                    Some(SessionCommand::PointerAxis { axis, value, discrete, stop }) => {
-                        let _ = out_tx.send((
-                            ClientMsg::PointerAxis { axis, value, discrete, stop },
-                            Bytes::new(),
-                        ));
-                    }
-                    Some(SessionCommand::RequestKeyframe) => {
-                        let _ = out_tx.send((ClientMsg::RequestKeyframe, Bytes::new()));
-                    }
-                    Some(SessionCommand::FrameAck { frame_id, decoded_at_ms }) => {
-                        let _ = out_tx.send((
-                            ClientMsg::FrameAck { frame_id, decoded_at_ms },
-                            Bytes::new(),
-                        ));
-                    }
-                    Some(SessionCommand::ClipboardText(text)) => {
-                        for (msg, bytes) in clipboard.set_local_text(text) {
-                            let _ = out_tx.send((ClientMsg::from(msg), bytes));
-                        }
-                    }
-                    Some(SessionCommand::SetAudioEnabled(enabled)) => {
-                        if let Some(task) = audio_task.take() {
-                            task.abort();
-                        }
-                        if enabled {
-                            if let Some(spawner) = audio_spawner.clone() {
-                                let tx = event_tx.clone();
-                                let dedicated_audio = audio_tx.clone();
-                                audio_task = Some(tokio::spawn(async move {
-                                    run_audio_capture(spawner, tx, dedicated_audio).await;
-                                }));
-                            }
-                        }
-                    }
-                    Some(SessionCommand::Disconnect) | None => {
-                        if let Some(task) = audio_task.take() {
-                            task.abort();
-                        }
-                        if let Some(guard) = software_cursor_guard.take() {
-                            guard.close().await;
-                        }
-                        let _ = out_tx.send((ClientMsg::Bye, Bytes::new()));
-                        drop(out_tx);
-                        let _ = tokio::time::timeout(
-                            std::time::Duration::from_millis(250),
-                            writer_task,
-                        ).await;
-                        return Ok(());
-                    }
+                    None => break,
                 }
             }
             written = &mut writer_task => {
@@ -716,8 +753,119 @@ where
     }
     if let Some(guard) = software_cursor_guard.take() {
         guard.close().await;
+    } else if let Some(mut rx) = pending_cursor_guard_rx.take() {
+        if let Ok(Some(guard)) = rx.try_recv() {
+            guard.close().await;
+        }
     }
+    let _ = out_tx.send((ClientMsg::Bye, Bytes::new()));
+    drop(out_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(250), writer_task).await;
     Ok(())
+}
+
+/// Process a single `SessionCommand`, coalescing consecutive queued `PointerMotion` events
+/// without reordering non-motion commands. Returns `true` when the session should disconnect.
+#[allow(clippy::too_many_arguments)]
+fn handle_session_command(
+    cmd: SessionCommand,
+    cmd_rx: &mut UnboundedReceiver<SessionCommand>,
+    pending_cmd: &mut Option<SessionCommand>,
+    server_locks: bool,
+    out_tx: &UnboundedSender<(ClientMsg, Bytes)>,
+    clipboard: &mut TextClipboardEngine,
+    audio_task: &mut Option<tokio::task::JoinHandle<()>>,
+    audio_spawner: &Option<SshAudioSpawner>,
+    event_tx: &UnboundedSender<SessionEvent>,
+    audio_tx: &Option<Sender<Bytes>>,
+) -> bool {
+    match cmd {
+        SessionCommand::Resize { width, height, scale } => {
+            let w = (width & !1).clamp(64, MAX_DECODE_SIDE);
+            let h = (height & !1).clamp(64, MAX_DECODE_SIDE);
+            let _ = out_tx.send((
+                ClientMsg::Resize {
+                    width: w,
+                    height: h,
+                    scale: scale.clamp(0.5, 4.0),
+                },
+                Bytes::new(),
+            ));
+            false
+        }
+        SessionCommand::Key { keycode, pressed } => {
+            let _ = out_tx.send((ClientMsg::Key { keycode, pressed }, Bytes::new()));
+            false
+        }
+        SessionCommand::Locks { caps, num } => {
+            if server_locks {
+                let _ = out_tx.send((ClientMsg::Locks { caps, num }, Bytes::new()));
+            }
+            false
+        }
+        SessionCommand::PointerMotion { mut x, mut y } => {
+            // Coalesce any immediately queued PointerMotion updates into the latest (x, y)
+            // while preserving exact ordering before the next button/key/scroll command.
+            while let Ok(next) = cmd_rx.try_recv() {
+                match next {
+                    SessionCommand::PointerMotion { x: nx, y: ny } => {
+                        x = nx;
+                        y = ny;
+                    }
+                    other => {
+                        *pending_cmd = Some(other);
+                        break;
+                    }
+                }
+            }
+            let _ = out_tx.send((ClientMsg::PointerMotion { x, y }, Bytes::new()));
+            false
+        }
+        SessionCommand::PointerButton { button, pressed } => {
+            let _ = out_tx.send((ClientMsg::PointerButton { button, pressed }, Bytes::new()));
+            false
+        }
+        SessionCommand::PointerAxis { axis, value, discrete, stop } => {
+            let _ = out_tx.send((
+                ClientMsg::PointerAxis { axis, value, discrete, stop },
+                Bytes::new(),
+            ));
+            false
+        }
+        SessionCommand::RequestKeyframe => {
+            let _ = out_tx.send((ClientMsg::RequestKeyframe, Bytes::new()));
+            false
+        }
+        SessionCommand::FrameAck { frame_id, decoded_at_ms } => {
+            let _ = out_tx.send((
+                ClientMsg::FrameAck { frame_id, decoded_at_ms },
+                Bytes::new(),
+            ));
+            false
+        }
+        SessionCommand::ClipboardText(text) => {
+            for (msg, bytes) in clipboard.set_local_text(text) {
+                let _ = out_tx.send((ClientMsg::from(msg), bytes));
+            }
+            false
+        }
+        SessionCommand::SetAudioEnabled(enabled) => {
+            if let Some(task) = audio_task.take() {
+                task.abort();
+            }
+            if enabled {
+                if let Some(spawner) = audio_spawner.clone() {
+                    let tx = event_tx.clone();
+                    let dedicated_audio = audio_tx.clone();
+                    *audio_task = Some(tokio::spawn(async move {
+                        run_audio_capture(spawner, tx, dedicated_audio).await;
+                    }));
+                }
+            }
+            false
+        }
+        SessionCommand::Disconnect => true,
+    }
 }
 
 /// Keeps arbitrary byte chunks aligned to 4-byte stereo s16le PCM frames so channel
@@ -987,6 +1135,62 @@ mod tests {
         assert_eq!(
             aligner.push(&[10, 11, 12]).as_deref(),
             Some(&[9u8, 10, 11, 12][..])
+        );
+    }
+
+    #[test]
+    fn coalesces_queued_pointer_motion_without_reordering_click() {
+        let (cmd_tx, mut cmd_rx) = unbounded_channel();
+        let (out_tx, mut out_rx) = unbounded_channel();
+        let (ev_tx, _ev_rx) = unbounded_channel();
+        let mut pending_cmd = None;
+        let mut clipboard = TextClipboardEngine::default();
+        let mut audio_task = None;
+
+        cmd_tx.send(SessionCommand::PointerMotion { x: 10.0, y: 20.0 }).unwrap();
+        cmd_tx.send(SessionCommand::PointerMotion { x: 30.0, y: 40.0 }).unwrap();
+        cmd_tx.send(SessionCommand::PointerMotion { x: 50.0, y: 60.0 }).unwrap();
+        cmd_tx.send(SessionCommand::PointerButton { button: 0x110, pressed: true }).unwrap();
+
+        let first = cmd_rx.try_recv().unwrap();
+        assert!(!handle_session_command(
+            first,
+            &mut cmd_rx,
+            &mut pending_cmd,
+            false,
+            &out_tx,
+            &mut clipboard,
+            &mut audio_task,
+            &None,
+            &ev_tx,
+            &None,
+        ));
+
+        // Only the final motion (50, 60) was sent, and the click was stashed in pending_cmd.
+        let (sent_msg, _) = out_rx.try_recv().unwrap();
+        assert_eq!(sent_msg, ClientMsg::PointerMotion { x: 50.0, y: 60.0 });
+        assert!(out_rx.try_recv().is_err());
+
+        let click = pending_cmd.take().expect("click must be preserved in pending_cmd");
+        assert!(!handle_session_command(
+            click,
+            &mut cmd_rx,
+            &mut pending_cmd,
+            false,
+            &out_tx,
+            &mut clipboard,
+            &mut audio_task,
+            &None,
+            &ev_tx,
+            &None,
+        ));
+        let (click_msg, _) = out_rx.try_recv().unwrap();
+        assert_eq!(
+            click_msg,
+            ClientMsg::PointerButton {
+                button: 0x110,
+                pressed: true,
+            }
         );
     }
 }

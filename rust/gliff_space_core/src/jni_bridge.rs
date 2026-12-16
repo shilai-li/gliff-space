@@ -1,6 +1,7 @@
 //! Android JNI bridge exposing `gliff_space_core` to `com.gliff.space.core.NativeBridge`.
 
 use std::ffi::c_void;
+use std::sync::atomic::Ordering;
 use std::sync::Once;
 use std::thread;
 
@@ -70,6 +71,7 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
     let (handle, mut event_rx, mut audio_rx) = spawn_session_with_audio(cfg);
     let fast_ack_tx = handle.fast_ack_sender();
     let fallback_ack_tx = handle.cmd_sender();
+    let pending_video = handle.pending_video_counter();
 
     // Dedicated video/control JNI callback thread at URGENT_DISPLAY priority (-8).
     // Sends FrameAck directly onto the writer task's biased fast lane immediately after
@@ -95,7 +97,12 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
             }
             while let Some(ev) = event_rx.blocking_recv() {
                 let frame_id_to_ack = match &ev {
-                    SessionEvent::VideoFrame { frame_id, .. } => Some(*frame_id),
+                    SessionEvent::VideoFrame { frame_id, .. } => {
+                        if let Some(ref c) = pending_video {
+                            c.fetch_sub(1, Ordering::AcqRel);
+                        }
+                        Some(*frame_id)
+                    }
                     _ => None,
                 };
                 let _accepted = dispatch_event(&mut env, &cb_ref, ev);

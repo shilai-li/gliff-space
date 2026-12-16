@@ -723,6 +723,18 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         }
     }
 
+    override fun onTabStatsChanged(tab: SessionTab) {
+        if (tab !== activeTab) return
+        mainHandler.post {
+            if (tab === activeTab && tab.state == ConnectionState.CONNECTED) {
+                val summary = tab.statsSummary()
+                if (controlBarState.value.statsSummary != summary) {
+                    controlBarState.value = controlBarState.value.copy(statsSummary = summary)
+                }
+            }
+        }
+    }
+
     override fun onTabHostKeyFingerprint(tab: SessionTab, fingerprint: String) {
         if (tab.profile.hostKeyFingerprint.isEmpty()) {
             profileStore.updateFingerprint(tab.profile.id, fingerprint)

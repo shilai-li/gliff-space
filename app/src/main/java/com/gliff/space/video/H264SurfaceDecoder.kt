@@ -8,6 +8,7 @@ import android.os.Process
 import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -254,6 +255,9 @@ class H264SurfaceDecoder(
         }
 
     private fun findLowLatencyHardwareDecoder(mimeType: String): String? {
+        lowLatencyDecoderCache[mimeType]?.let { cached ->
+            return cached.ifEmpty { null }
+        }
         val list = runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos }
             .getOrNull() ?: return null
         var qtiLowLatency: String? = null
@@ -272,7 +276,9 @@ class H264SurfaceDecoder(
                 anyLowLatency = name
             }
         }
-        return qtiLowLatency ?: anyLowLatency
+        val resolved = qtiLowLatency ?: anyLowLatency
+        lowLatencyDecoderCache[mimeType] = resolved.orEmpty()
+        return resolved
     }
 
     private fun initCodecLocked(
@@ -446,6 +452,7 @@ class H264SurfaceDecoder(
         private const val OUTPUT_TIMEOUT_US = 10_000L
         private const val KEYFRAME_RETRY_NS = 500_000_000L
         private const val MAX_INPUT_TIMEOUTS_BEFORE_RESET = 3
+        private val lowLatencyDecoderCache = ConcurrentHashMap<String, String>()
 
         /**
          * Scan an Annex B byte stream and extract the first SPS (NAL type 7) and PPS (NAL type 8),

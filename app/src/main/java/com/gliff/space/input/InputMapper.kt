@@ -59,6 +59,7 @@ class InputMapper(private val sink: InputSink) {
         private set
     var cursorY: Double = 540.0
         private set
+    private var hasSentPointer: Boolean = false
 
     fun updateRemoteGeometry(logicalWidth: Double, logicalHeight: Double) {
         val w = logicalWidth.coerceAtLeast(1.0)
@@ -67,6 +68,7 @@ class InputMapper(private val sink: InputSink) {
         this.logicalHeight = h
         cursorX = cursorX.coerceIn(0.0, (w - 1.0).coerceAtLeast(0.0))
         cursorY = cursorY.coerceIn(0.0, (h - 1.0).coerceAtLeast(0.0))
+        hasSentPointer = false
     }
 
     fun updateVideoRect(left: Float, top: Float, width: Float, height: Float) {
@@ -138,8 +140,12 @@ class InputMapper(private val sink: InputSink) {
         val ny = ((viewY - viewTop) / viewHeight).toDouble().coerceIn(0.0, 1.0)
         val rx = nx * (logicalWidth - 1.0).coerceAtLeast(0.0)
         val ry = ny * (logicalHeight - 1.0).coerceAtLeast(0.0)
+        if (hasSentPointer && rx == cursorX && ry == cursorY) {
+            return rx to ry
+        }
         cursorX = rx
         cursorY = ry
+        hasSentPointer = true
         sink.sendPointerMotion(rx, ry)
         return rx to ry
     }
@@ -152,8 +158,14 @@ class InputMapper(private val sink: InputSink) {
         if (dx == 0f && dy == 0f) return cursorX to cursorY
         val maxX = (logicalWidth - 1.0).coerceAtLeast(0.0)
         val maxY = (logicalHeight - 1.0).coerceAtLeast(0.0)
-        cursorX = (cursorX + dx.toDouble()).coerceIn(0.0, maxX)
-        cursorY = (cursorY + dy.toDouble()).coerceIn(0.0, maxY)
+        val nx = (cursorX + dx.toDouble()).coerceIn(0.0, maxX)
+        val ny = (cursorY + dy.toDouble()).coerceIn(0.0, maxY)
+        if (hasSentPointer && nx == cursorX && ny == cursorY) {
+            return cursorX to cursorY
+        }
+        cursorX = nx
+        cursorY = ny
+        hasSentPointer = true
         sink.sendPointerMotion(cursorX, cursorY)
         return cursorX to cursorY
     }

@@ -367,7 +367,7 @@ impl Handler for SshClientHandler {
     }
 }
 
-pub async fn connect(cfg: &TransportConfig) -> Result<ConnectedTransport> {
+pub async fn connect(cfg: &TransportConfig, probe_monitor: bool) -> Result<ConnectedTransport> {
     match cfg {
         TransportConfig::Tcp { addr } => connect_tcp(addr).await,
         TransportConfig::Ssh {
@@ -389,6 +389,7 @@ pub async fn connect(cfg: &TransportConfig) -> Result<ConnectedTransport> {
                 password.as_deref(),
                 remote_command,
                 expected_fingerprint.as_deref(),
+                probe_monitor,
             )
             .await
         }
@@ -422,6 +423,7 @@ async fn connect_ssh(
     password: Option<&str>,
     remote_command: &str,
     expected_fingerprint: Option<&str>,
+    probe_monitor: bool,
 ) -> Result<ConnectedTransport> {
     let addr = format!("{host}:{port}");
     tracing::info!(%addr, %username, command = %remote_command, "connecting via SSH (russh)");
@@ -508,17 +510,23 @@ async fn connect_ssh(
         bail!("SSH authentication failed for {username}@{host}:{port}");
     }
 
-    // Best-effort probe of the remote host's primary Hyprland physical monitor mode
-    // so --headless sessions can match the computer's native resolution and scale.
-    let host_monitor = probe_remote_hyprland_monitor(&session).await;
-    if let Some(m) = host_monitor {
-        tracing::info!(
-            width = m.width,
-            height = m.height,
-            scale = m.scale,
-            "detected remote Hyprland primary monitor"
-        );
-    }
+    // Probe the remote host's primary Hyprland physical monitor mode ONLY when the caller
+    // asked to match the host's native resolution (0x0), skipping an extra SSH exec round-trip
+    // for explicit Headless 4K / Custom / Fit Window connects.
+    let host_monitor = if probe_monitor {
+        let probed = probe_remote_hyprland_monitor(&session).await;
+        if let Some(m) = probed {
+            tracing::info!(
+                width = m.width,
+                height = m.height,
+                scale = m.scale,
+                "detected remote Hyprland primary monitor"
+            );
+        }
+        probed
+    } else {
+        None
+    };
 
     let channel = session
         .channel_open_session()

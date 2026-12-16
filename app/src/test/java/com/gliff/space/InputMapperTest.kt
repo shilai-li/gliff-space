@@ -81,6 +81,12 @@ class InputMapperTest {
         val (cx, cy) = mapper.onRelativePointer(10_000f, -10_000f)
         assertEquals(1599.0, cx, 0.01)
         assertEquals(0.0, cy, 0.01)
+
+        // Duplicate identical absolute or clamped relative pointer coordinates are deduplicated
+        val beforeCount = sink.motions.size
+        mapper.onRelativePointer(500f, -500f)
+        mapper.onAbsolutePointer(800f, 0f)
+        assertEquals(beforeCount, sink.motions.size)
     }
 
     @Test

@@ -32,6 +32,7 @@ class CursorOverlayView @JvmOverloads constructor(
     private var hotY = 0f
     private val lastDrawnBounds = Rect()
     private val dirtyBounds = Rect()
+    private val nextBounds = Rect()
     private val arrowBounds = RectF()
     private var arrowPadPx = 6
 
@@ -91,12 +92,11 @@ class CursorOverlayView @JvmOverloads constructor(
     @Suppress("DEPRECATION")
     private fun invalidateDirtyUnion() {
         dirtyBounds.set(lastDrawnBounds)
-        val next = Rect()
-        computeCurrentBounds(next)
-        if (!next.isEmpty) {
-            if (dirtyBounds.isEmpty) dirtyBounds.set(next) else dirtyBounds.union(next)
+        computeCurrentBounds(nextBounds)
+        if (!nextBounds.isEmpty) {
+            if (dirtyBounds.isEmpty) dirtyBounds.set(nextBounds) else dirtyBounds.union(nextBounds)
         }
-        lastDrawnBounds.set(next)
+        lastDrawnBounds.set(nextBounds)
         if (!dirtyBounds.isEmpty) {
             invalidate(dirtyBounds.left, dirtyBounds.top, dirtyBounds.right, dirtyBounds.bottom)
         }
