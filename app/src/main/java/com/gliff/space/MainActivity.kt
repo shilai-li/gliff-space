@@ -15,6 +15,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.content.ContextCompat
@@ -45,9 +47,12 @@ import com.gliff.space.ui.ResolutionSheetUiState
 import com.gliff.space.ui.SpatialBottomSheetAugment
 import com.gliff.space.ui.SpatialControlAugment
 import com.gliff.space.ui.TabChipUi
+import com.gliff.space.ui.rememberSpatialSystemAudioPlayer
 import com.gliff.space.video.DesktopSurfaceView
 import com.gliff.space.video.H264SurfaceDecoder
 import com.gliff.space.video.SpatialWindowSizing
+import com.pico.spatial.ui.platform.SpatialAudioEffectPlayer
+import com.pico.spatial.ui.platform.SpatialSoundEffect
 import com.pico.spatial.ui.platform.containers.openWindowContainer
 import com.pico.spatial.ui.platform.resize.SpatialContainerUtils
 import com.pico.spatial.ui.platform.stub.SpatialLaunchActivity
@@ -70,6 +75,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private lateinit var profileStore: HostProfileStore
     private lateinit var decoder: H264SurfaceDecoder
     private lateinit var audioPlayer: PcmAudioPlayer
+    private var mainWindowAudioPlayer: SpatialAudioEffectPlayer? = null
     private lateinit var inputMapper: InputMapper
     private lateinit var clipboardBridge: ClipboardBridge
 
@@ -204,6 +210,16 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
         )
         binding.augmentComposeView.setContent {
+            val hostAudioPlayer = rememberSpatialSystemAudioPlayer()
+            SideEffect { mainWindowAudioPlayer = hostAudioPlayer }
+            DisposableEffect(hostAudioPlayer) {
+                onDispose {
+                    if (mainWindowAudioPlayer === hostAudioPlayer) {
+                        mainWindowAudioPlayer = null
+                    }
+                }
+            }
+
             SpatialControlAugment(
                 state = controlBarState.value,
                 onSelectTab = { tabId ->
@@ -1095,7 +1111,11 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             binding.overlayStatus.text = getString(R.string.empty_subtitle)
             binding.btnPrimaryAction.text = getString(R.string.add_host)
             binding.btnPrimaryAction.isEnabled = true
-            binding.btnPrimaryAction.setOnClickListener { openProfileEditor(null) }
+            binding.btnPrimaryAction.isSoundEffectsEnabled = false
+            binding.btnPrimaryAction.setOnClickListener {
+                playSpatialClick()
+                openProfileEditor(null)
+            }
             binding.btnSecondaryAction.visibility = View.GONE
         } else {
             binding.overlayTitle.text = tab.profile.displayLabel()
@@ -1111,10 +1131,18 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 getString(R.string.reconnect)
             }
             binding.btnPrimaryAction.isEnabled = tab.state != ConnectionState.CONNECTING
-            binding.btnPrimaryAction.setOnClickListener { connectTab(tab, fromAutoReconnect = false) }
+            binding.btnPrimaryAction.isSoundEffectsEnabled = false
+            binding.btnPrimaryAction.setOnClickListener {
+                playSpatialClick()
+                connectTab(tab, fromAutoReconnect = false)
+            }
             binding.btnSecondaryAction.visibility = View.VISIBLE
             binding.btnSecondaryAction.text = getString(R.string.edit_host)
-            binding.btnSecondaryAction.setOnClickListener { openProfileEditor(tab.profile) }
+            binding.btnSecondaryAction.isSoundEffectsEnabled = false
+            binding.btnSecondaryAction.setOnClickListener {
+                playSpatialClick()
+                openProfileEditor(tab.profile)
+            }
         }
 
         rebuildSavedHostsList()
@@ -1160,22 +1188,34 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             row.addView(Button(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
                 text = getString(R.string.edit_host)
                 textSize = 12f
-                setOnClickListener { openProfileEditor(profile) }
+                isSoundEffectsEnabled = false
+                setOnClickListener {
+                    playSpatialClick()
+                    openProfileEditor(profile)
+                }
             })
 
             row.addView(Button(this).apply {
                 text = getString(R.string.connect)
                 textSize = 12f
+                isSoundEffectsEnabled = false
                 val lp = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { marginStart = (6 * resources.displayMetrics.density).toInt() }
                 layoutParams = lp
-                setOnClickListener { openTab(profile, connectImmediately = true) }
+                setOnClickListener {
+                    playSpatialClick()
+                    openTab(profile, connectImmediately = true)
+                }
             })
 
             list.addView(row)
         }
+    }
+
+    private fun playSpatialClick() {
+        mainWindowAudioPlayer?.playSystem(SpatialSoundEffect.OpClick)
     }
 
     private fun showHint(text: String) {

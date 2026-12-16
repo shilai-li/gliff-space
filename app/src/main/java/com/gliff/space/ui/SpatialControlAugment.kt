@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +43,10 @@ import com.pico.spatial.ui.foundation.hover.tween
 import com.pico.spatial.ui.foundation.window.Augment
 import com.pico.spatial.ui.foundation.window.AugmentContentAlignment
 import com.pico.spatial.ui.foundation.window.WindowSizeBehaviors
+import com.pico.spatial.ui.platform.LocalAudioEffectPlayer
+import com.pico.spatial.ui.platform.LocalSpatialAudioEffectConfiguration
+import com.pico.spatial.ui.platform.SpatialAudioEffectConfiguration
+import com.pico.spatial.ui.platform.SpatialSoundEffect
 
 data class TabChipUi(
     val tabId: String,
@@ -124,26 +129,32 @@ fun SpatialControlAugment(
         focusable = false,
         windowSizeBehaviors = WindowSizeBehaviors.Adaptive
     ) {
-        PicoTheme {
-            if (state.collapsed && state.isConnected) {
-                CollapsedBar(
-                    state = state,
-                    onExpand = onToggleCollapse
-                )
-            } else {
-                ExpandedBar(
-                    state = state,
-                    onSelectTab = onSelectTab,
-                    onCloseTab = onCloseTab,
-                    onResolutionClick = onResolutionClick,
-                    onKeysClick = onKeysClick,
-                    onAudioClick = onAudioClick,
-                    onCaptureClick = onCaptureClick,
-                    onConfigClick = onConfigClick,
-                    onAddHostClick = onAddHostClick,
-                    onNewWindowSide = onNewWindowSide,
-                    onCollapse = onToggleCollapse
-                )
+        val audioEffectPlayer = rememberSpatialSystemAudioPlayer()
+        CompositionLocalProvider(
+            LocalAudioEffectPlayer provides audioEffectPlayer,
+            LocalSpatialAudioEffectConfiguration provides SpatialAudioEffectConfiguration.Default
+        ) {
+            PicoTheme {
+                if (state.collapsed && state.isConnected) {
+                    CollapsedBar(
+                        state = state,
+                        onExpand = onToggleCollapse
+                    )
+                } else {
+                    ExpandedBar(
+                        state = state,
+                        onSelectTab = onSelectTab,
+                        onCloseTab = onCloseTab,
+                        onResolutionClick = onResolutionClick,
+                        onKeysClick = onKeysClick,
+                        onAudioClick = onAudioClick,
+                        onCaptureClick = onCaptureClick,
+                        onConfigClick = onConfigClick,
+                        onAddHostClick = onAddHostClick,
+                        onNewWindowSide = onNewWindowSide,
+                        onCollapse = onToggleCollapse
+                    )
+                }
             }
         }
     }
@@ -340,6 +351,7 @@ private fun ExpandedBar(
             EyeHoverPill(
                 label = "×",
                 active = false,
+                soundEffect = SpatialSoundEffect.OpClose,
                 onClick = { pickingWindowSide = false }
             )
         } else {
@@ -419,34 +431,39 @@ private fun TabChip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .spatialHoverEffectGroup(closeHoverGroup.behavior(SpatialHoverEffectGroup.Behavior.Trigger))
-                    .clickable(onClick = onClose),
-                contentAlignment = Alignment.Center
+            CompositionLocalProvider(
+                LocalSpatialAudioEffectConfiguration provides
+                    SpatialAudioEffectConfiguration.Default.copy(opClickEffect = SpatialSoundEffect.OpClose)
             ) {
                 Box(
                     modifier = Modifier
-                        .matchParentSize()
+                        .size(22.dp)
                         .clip(CircleShape)
-                        .spatialHoverEffectGroup(closeHoverGroup.behavior(SpatialHoverEffectGroup.Behavior.TriggerAndResponder))
-                        .spatialHoverEffect { ctx ->
-                            animation(tween(durationMillis = 100)) {
-                                alpha(if (ctx.isActive) 1f else 0f)
+                        .spatialHoverEffectGroup(closeHoverGroup.behavior(SpatialHoverEffectGroup.Behavior.Trigger))
+                        .clickable(onClick = onClose),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(CircleShape)
+                            .spatialHoverEffectGroup(closeHoverGroup.behavior(SpatialHoverEffectGroup.Behavior.TriggerAndResponder))
+                            .spatialHoverEffect { ctx ->
+                                animation(tween(durationMillis = 100)) {
+                                    alpha(if (ctx.isActive) 1f else 0f)
+                                }
                             }
-                        }
-                        .background(HoverCloseWhite)
-                )
-                BasicText(
-                    text = "×",
-                    style = TextStyle(
-                        color = TextSecondary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
+                            .background(HoverCloseWhite)
                     )
-                )
+                    BasicText(
+                        text = "×",
+                        style = TextStyle(
+                            color = TextSecondary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    )
+                }
             }
         }
     }
@@ -460,41 +477,51 @@ private fun TabChip(
 private fun EyeHoverPill(
     label: String,
     active: Boolean,
+    soundEffect: SpatialSoundEffect = SpatialSoundEffect.OpClick,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(18.dp)
     val hoverGroup = remember(label) { SpatialHoverEffectGroup.obtain() }
-    Box(
-        modifier = Modifier
-            .height(34.dp)
-            .width(IntrinsicSize.Max)
-            .clip(shape)
-            .spatialHoverEffectGroup(hoverGroup.behavior(SpatialHoverEffectGroup.Behavior.Trigger))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
+    val audioConfig = remember(soundEffect) {
+        if (soundEffect == SpatialSoundEffect.OpClick) {
+            SpatialAudioEffectConfiguration.Default
+        } else {
+            SpatialAudioEffectConfiguration.Default.copy(opClickEffect = soundEffect)
+        }
+    }
+    CompositionLocalProvider(LocalSpatialAudioEffectConfiguration provides audioConfig) {
         Box(
             modifier = Modifier
-                .matchParentSize()
+                .height(34.dp)
+                .width(IntrinsicSize.Max)
                 .clip(shape)
-                .spatialHoverEffectGroup(hoverGroup.behavior(SpatialHoverEffectGroup.Behavior.TriggerAndResponder))
-                .spatialHoverEffect { ctx ->
-                    animation(tween(durationMillis = 120)) {
-                        alpha(if (ctx.isActive) 1f else 0f)
+                .spatialHoverEffectGroup(hoverGroup.behavior(SpatialHoverEffectGroup.Behavior.Trigger))
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(shape)
+                    .spatialHoverEffectGroup(hoverGroup.behavior(SpatialHoverEffectGroup.Behavior.TriggerAndResponder))
+                    .spatialHoverEffect { ctx ->
+                        animation(tween(durationMillis = 120)) {
+                            alpha(if (ctx.isActive) 1f else 0f)
+                        }
                     }
-                }
-                .background(HoverPillWhite)
-        )
-        BasicText(
-            text = label,
-            modifier = Modifier.padding(horizontal = 11.dp),
-            style = TextStyle(
-                color = if (active) TextActiveAccent else TextPrimary,
-                fontSize = 12.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-            ),
-            maxLines = 1
-        )
+                    .background(HoverPillWhite)
+            )
+            BasicText(
+                text = label,
+                modifier = Modifier.padding(horizontal = 11.dp),
+                style = TextStyle(
+                    color = if (active) TextActiveAccent else TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                maxLines = 1
+            )
+        }
     }
 }
 

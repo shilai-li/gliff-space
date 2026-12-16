@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +69,10 @@ import com.pico.spatial.ui.foundation.hover.tween
 import com.pico.spatial.ui.foundation.window.Augment
 import com.pico.spatial.ui.foundation.window.AugmentContentAlignment
 import com.pico.spatial.ui.foundation.window.WindowSizeBehaviors
+import com.pico.spatial.ui.platform.LocalAudioEffectPlayer
+import com.pico.spatial.ui.platform.LocalSpatialAudioEffectConfiguration
+import com.pico.spatial.ui.platform.SpatialAudioEffectConfiguration
+import com.pico.spatial.ui.platform.SpatialSoundEffect
 import java.util.UUID
 import kotlin.math.abs
 
@@ -250,23 +255,29 @@ fun SpatialBottomSheetAugment(
         focusable = needsKeyboardFocus,
         windowSizeBehaviors = WindowSizeBehaviors.Adaptive
     ) {
-        PicoTheme {
-            when (activePanel) {
-                ActiveBottomPanel.RESOLUTION -> ResolutionSheetContent(
-                    state = resolutionState,
-                    onSelectPreset = onSelectResolution,
-                    onClose = onDismiss
-                )
-                ActiveBottomPanel.EDIT_HOST,
-                ActiveBottomPanel.ADD_HOST -> HostEditorSheetContent(
-                    isEditMode = activePanel == ActiveBottomPanel.EDIT_HOST,
-                    editorState = editorState,
-                    onRequestImportKey = onRequestImportKey,
-                    onSave = onSaveHost,
-                    onDelete = onDeleteHost,
-                    onClose = onDismiss
-                )
-                ActiveBottomPanel.NONE -> {}
+        val audioEffectPlayer = rememberSpatialSystemAudioPlayer()
+        CompositionLocalProvider(
+            LocalAudioEffectPlayer provides audioEffectPlayer,
+            LocalSpatialAudioEffectConfiguration provides SpatialAudioEffectConfiguration.Default
+        ) {
+            PicoTheme {
+                when (activePanel) {
+                    ActiveBottomPanel.RESOLUTION -> ResolutionSheetContent(
+                        state = resolutionState,
+                        onSelectPreset = onSelectResolution,
+                        onClose = onDismiss
+                    )
+                    ActiveBottomPanel.EDIT_HOST,
+                    ActiveBottomPanel.ADD_HOST -> HostEditorSheetContent(
+                        isEditMode = activePanel == ActiveBottomPanel.EDIT_HOST,
+                        editorState = editorState,
+                        onRequestImportKey = onRequestImportKey,
+                        onSave = onSaveHost,
+                        onDelete = onDeleteHost,
+                        onClose = onDismiss
+                    )
+                    ActiveBottomPanel.NONE -> {}
+                }
             }
         }
     }
@@ -311,7 +322,12 @@ private fun ResolutionSheetContent(
                     )
                 )
             }
-            SheetGhostButton(label = "×", active = false, onClick = onClose)
+            SheetGhostButton(
+                label = "×",
+                active = false,
+                soundEffect = SpatialSoundEffect.OpClose,
+                onClick = onClose
+            )
         }
 
         Box(
@@ -635,7 +651,12 @@ private fun HostEditorSheetContent(
                         if (port.trim().isEmpty() || port.trim() == "22") port = "9000"
                     }
                 )
-                SheetGhostButton(label = "×", active = false, onClick = onClose)
+                SheetGhostButton(
+                label = "×",
+                active = false,
+                soundEffect = SpatialSoundEffect.OpClose,
+                onClick = onClose
+            )
             }
         }
 
@@ -995,7 +1016,12 @@ private fun HostEditorSheetContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                SheetGhostButton(label = "Cancel", active = false, onClick = onClose)
+                SheetGhostButton(
+                    label = "Cancel",
+                    active = false,
+                    soundEffect = SpatialSoundEffect.OpClose,
+                    onClick = onClose
+                )
                 if (!isEditMode) {
                     SheetGhostButton(
                         label = "Save",
@@ -1235,41 +1261,51 @@ private fun CrystalTextField(
 private fun SheetGhostButton(
     label: String,
     active: Boolean,
+    soundEffect: SpatialSoundEffect = SpatialSoundEffect.OpClick,
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(18.dp)
     val hoverGroup = remember(label) { SpatialHoverEffectGroup.obtain() }
-    Box(
-        modifier = Modifier
-            .height(34.dp)
-            .width(IntrinsicSize.Max)
-            .clip(shape)
-            .spatialHoverEffectGroup(hoverGroup.behavior(SpatialHoverEffectGroup.Behavior.Trigger))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
+    val audioConfig = remember(soundEffect) {
+        if (soundEffect == SpatialSoundEffect.OpClick) {
+            SpatialAudioEffectConfiguration.Default
+        } else {
+            SpatialAudioEffectConfiguration.Default.copy(opClickEffect = soundEffect)
+        }
+    }
+    CompositionLocalProvider(LocalSpatialAudioEffectConfiguration provides audioConfig) {
         Box(
             modifier = Modifier
-                .matchParentSize()
+                .height(34.dp)
+                .width(IntrinsicSize.Max)
                 .clip(shape)
-                .spatialHoverEffectGroup(hoverGroup.behavior(SpatialHoverEffectGroup.Behavior.TriggerAndResponder))
-                .spatialHoverEffect { ctx ->
-                    animation(tween(durationMillis = 120)) {
-                        alpha(if (ctx.isActive) 1f else 0f)
+                .spatialHoverEffectGroup(hoverGroup.behavior(SpatialHoverEffectGroup.Behavior.Trigger))
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(shape)
+                    .spatialHoverEffectGroup(hoverGroup.behavior(SpatialHoverEffectGroup.Behavior.TriggerAndResponder))
+                    .spatialHoverEffect { ctx ->
+                        animation(tween(durationMillis = 120)) {
+                            alpha(if (ctx.isActive) 1f else 0f)
+                        }
                     }
-                }
-                .background(SheetHoverWhite)
-        )
-        BasicText(
-            text = label,
-            modifier = Modifier.padding(horizontal = 12.dp),
-            style = TextStyle(
-                color = if (active) SheetPicoBlue else SheetInkPrimary,
-                fontSize = 12.5.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-            ),
-            maxLines = 1
-        )
+                    .background(SheetHoverWhite)
+            )
+            BasicText(
+                text = label,
+                modifier = Modifier.padding(horizontal = 12.dp),
+                style = TextStyle(
+                    color = if (active) SheetPicoBlue else SheetInkPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                maxLines = 1
+            )
+        }
     }
 }
 
