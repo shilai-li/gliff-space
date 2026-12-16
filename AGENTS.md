@@ -31,7 +31,7 @@ Match native PICO OS 6.3 system Settings across all screens, dialogs, and floati
   - Planar `SpatialWindowSizing` respects PICO OS 6.3 bounds (`320×180 dp` to `2700×1800 dp`).
 - **Media & JNI:**
   - Video frames and PCM audio cross JNI via zero-copy direct `ByteBuffer`s; audio runs on a dedicated `gliff-jni-audio` thread with buffer pooling in `PcmAudioPlayer`.
-  - Only acknowledge (`FrameAck`) frames actually queued to `MediaCodec`; request a keyframe if input buffers time out.
+  - Always send `FrameAck` synchronously after `onVideoFrame` returns (even if `H264SurfaceDecoder` dropped/skipped the frame while awaiting a keyframe) so `gliff-server`'s in-flight frame credit window never deadlocks; coalesce stale `MediaCodec` output buffers on throttled surfaces and reset `MediaCodec` after repeated input timeouts.
 - **Security:**
   - Never commit SSH private keys, host IPs, usernames, or credentials. Saved host profiles in `HostProfileStore` are encrypted at rest with Android Keystore AES-256-GCM (`GLIFFENC1:`).
 

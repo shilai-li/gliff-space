@@ -71,8 +71,9 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
     let ack_tx = handle.cmd_sender();
 
     // Dedicated video/control JNI callback thread.
-    // Sending FrameAck ONLY when `onVideoFrame` accepts the frame keeps gliff-server
-    // accurately paced to MediaCodec without masking dropped frames.
+    // Send FrameAck synchronously AFTER `onVideoFrame` returns for EVERY VideoFrame (even when
+    // dropped/skipped while waiting for a keyframe) so gliff-server stays paced to real MediaCodec
+    // queue time without ever starving its in-flight FrameAck window and deadlocking the stream.
     let _ = thread::Builder::new()
         .name("gliff-jni-cb".into())
         .spawn(move || {
@@ -84,18 +85,16 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
                     SessionEvent::VideoFrame { frame_id, .. } => Some(*frame_id),
                     _ => None,
                 };
-                let accepted = dispatch_event(&mut env, &cb_ref, ev);
+                let _accepted = dispatch_event(&mut env, &cb_ref, ev);
                 if env.exception_check().unwrap_or(false) {
                     let _ = env.exception_describe();
                     let _ = env.exception_clear();
                 }
-                if accepted {
-                    if let Some(frame_id) = frame_id_to_ack {
-                        let _ = ack_tx.send(SessionCommand::FrameAck {
-                            frame_id,
-                            decoded_at_ms: crate::protocol::now_ms(),
-                        });
-                    }
+                if let Some(frame_id) = frame_id_to_ack {
+                    let _ = ack_tx.send(SessionCommand::FrameAck {
+                        frame_id,
+                        decoded_at_ms: crate::protocol::now_ms(),
+                    });
                 }
             }
             // Drop GlobalRef while thread is still attached to JVM (avoids detached-thread warning)

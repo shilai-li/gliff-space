@@ -32,7 +32,8 @@ class H264SurfaceDecoder(
     private var configuredWidth: Int = 0
     private var configuredHeight: Int = 0
     private var waitingForKeyframe: Boolean = true
-    private var keyframeRequested: Boolean = false
+    private var lastKeyframeRequestNs: Long = 0L
+    private var consecutiveInputTimeouts: Int = 0
 
     // Monotonic enqueue timestamp (us) for measuring real MediaCodec decode latency
     private val lastQueuedNs = AtomicLong(0L)
@@ -44,9 +45,11 @@ class H264SurfaceDecoder(
             releaseCodecLocked()
             surface = newSurface
             waitingForKeyframe = true
-            keyframeRequested = false
+            lastKeyframeRequestNs = 0L
+            consecutiveInputTimeouts = 0
             if (newSurface != null && configuredWidth > 0 && configuredHeight > 0) {
                 initCodecLocked(configuredWidth, configuredHeight, null, null)
+                lastKeyframeRequestNs = System.nanoTime()
                 true
             } else {
                 false
@@ -71,10 +74,12 @@ class H264SurfaceDecoder(
             }
             releaseCodecLocked()
             waitingForKeyframe = true
-            keyframeRequested = false
+            lastKeyframeRequestNs = 0L
+            consecutiveInputTimeouts = 0
             if (surface != null && width > 0 && height > 0) {
                 val (sps, pps) = extractSpsPps(extradata)
                 initCodecLocked(width, height, sps, pps)
+                lastKeyframeRequestNs = System.nanoTime()
                 true
             } else {
                 false
@@ -94,10 +99,12 @@ class H264SurfaceDecoder(
             configuredWidth = width
             configuredHeight = height
             waitingForKeyframe = true
-            keyframeRequested = false
+            lastKeyframeRequestNs = 0L
+            consecutiveInputTimeouts = 0
             if (surface != null && width > 0 && height > 0) {
                 val (sps, pps) = extractSpsPps(extradata)
                 initCodecLocked(width, height, sps, pps)
+                lastKeyframeRequestNs = System.nanoTime()
                 true
             } else {
                 false
@@ -125,10 +132,11 @@ class H264SurfaceDecoder(
             val activeSurface = surface ?: return false
             if (configuredWidth <= 0 || configuredHeight <= 0) return false
 
+            val nowNs = System.nanoTime()
             if (waitingForKeyframe) {
                 if (!keyframe) {
-                    if (!keyframeRequested) {
-                        keyframeRequested = true
+                    if (lastKeyframeRequestNs == 0L || nowNs - lastKeyframeRequestNs >= KEYFRAME_RETRY_NS) {
+                        lastKeyframeRequestNs = nowNs
                         requestKey = true
                     }
                     return@synchronized
@@ -138,7 +146,7 @@ class H264SurfaceDecoder(
                     initCodecLocked(configuredWidth, configuredHeight, sps, pps)
                 }
                 waitingForKeyframe = false
-                keyframeRequested = false
+                lastKeyframeRequestNs = 0L
             }
 
             val decoder = codec ?: run {
@@ -152,6 +160,7 @@ class H264SurfaceDecoder(
             try {
                 val inputIndex = decoder.dequeueInputBuffer(INPUT_TIMEOUT_US)
                 if (inputIndex >= 0) {
+                    consecutiveInputTimeouts = 0
                     val inputBuf = decoder.getInputBuffer(inputIndex)
                     if (inputBuf != null) {
                         inputBuf.clear()
@@ -159,33 +168,43 @@ class H264SurfaceDecoder(
                             data.mark()
                             inputBuf.put(data)
                             data.reset()
-                            val nowNs = System.nanoTime()
-                            lastQueuedNs.set(nowNs)
+                            val queueNs = System.nanoTime()
+                            lastQueuedNs.set(queueNs)
                             val flags = if (keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                             // Encode monotonic enqueue time in PTS so output thread can measure real decode ms
-                            decoder.queueInputBuffer(inputIndex, 0, size, nowNs / 1000L, flags)
+                            decoder.queueInputBuffer(inputIndex, 0, size, queueNs / 1000L, flags)
                             accepted = true
                         } else {
                             Log.w(TAG, "Frame ${size}B exceeds input buffer ${inputBuf.capacity()}B")
                             decoder.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
                             waitingForKeyframe = true
-                            keyframeRequested = true
+                            lastKeyframeRequestNs = nowNs
                             requestKey = true
                         }
                     }
                 } else {
-                    Log.w(TAG, "MediaCodec input buffer busy; dropping frame and requesting keyframe recovery")
+                    consecutiveInputTimeouts++
+                    Log.w(
+                        TAG,
+                        "MediaCodec input buffer busy (#$consecutiveInputTimeouts); dropping frame and requesting keyframe recovery"
+                    )
+                    if (consecutiveInputTimeouts >= MAX_INPUT_TIMEOUTS_BEFORE_RESET) {
+                        Log.w(TAG, "MediaCodec wedged after $consecutiveInputTimeouts input timeouts; recreating decoder")
+                        releaseCodecLocked()
+                        consecutiveInputTimeouts = 0
+                    }
                     waitingForKeyframe = true
-                    if (!keyframeRequested) {
-                        keyframeRequested = true
+                    if (lastKeyframeRequestNs == 0L || nowNs - lastKeyframeRequestNs >= KEYFRAME_RETRY_NS) {
+                        lastKeyframeRequestNs = nowNs
                         requestKey = true
                     }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "MediaCodec queue error; resetting and requesting keyframe", e)
                 releaseCodecLocked()
+                consecutiveInputTimeouts = 0
                 waitingForKeyframe = true
-                keyframeRequested = true
+                lastKeyframeRequestNs = nowNs
                 requestKey = true
             }
         }
@@ -249,17 +268,38 @@ class H264SurfaceDecoder(
         val t = Thread(
             {
                 val info = MediaCodec.BufferInfo()
+                val nextInfo = MediaCodec.BufferInfo()
                 while (drainRunning.get()) {
                     try {
                         val outIndex = decoder.dequeueOutputBuffer(info, OUTPUT_TIMEOUT_US)
                         when {
                             outIndex >= 0 -> {
-                                val render = info.size > 0
-                                decoder.releaseOutputBuffer(outIndex, render)
+                                // Drain any already-completed newer frames so a throttled Surface
+                                // (e.g. PICO OS setFpsDivisor=9 when unfocused) never backs up
+                                // MediaCodec's buffer pool and stalls dequeueInputBuffer().
+                                var latestIdx = outIndex
+                                var latestSize = info.size
+                                var latestPtsUs = info.presentationTimeUs
+                                while (drainRunning.get()) {
+                                    val nextIdx = decoder.dequeueOutputBuffer(nextInfo, 0)
+                                    if (nextIdx >= 0) {
+                                        decoder.releaseOutputBuffer(latestIdx, false)
+                                        latestIdx = nextIdx
+                                        latestSize = nextInfo.size
+                                        latestPtsUs = nextInfo.presentationTimeUs
+                                    } else {
+                                        if (nextIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                                            Log.i(TAG, "MediaCodec output format changed: ${decoder.outputFormat}")
+                                        }
+                                        break
+                                    }
+                                }
+                                val render = latestSize > 0
+                                decoder.releaseOutputBuffer(latestIdx, render)
                                 if (render) {
                                     renderedFrames++
                                     if (renderedFrames == 1L || renderedFrames % 120L == 0L) {
-                                        val decodeMs = (System.nanoTime() / 1000L - info.presentationTimeUs) / 1000.0
+                                        val decodeMs = (System.nanoTime() / 1000L - latestPtsUs) / 1000.0
                                         Log.i(TAG, "Rendered frame #$renderedFrames (decode=%.2f ms)".format(decodeMs))
                                     }
                                 }
@@ -340,8 +380,10 @@ class H264SurfaceDecoder(
 
     companion object {
         private const val TAG = "H264SurfaceDecoder"
-        private const val INPUT_TIMEOUT_US = 16_000L
+        private const val INPUT_TIMEOUT_US = 33_000L
         private const val OUTPUT_TIMEOUT_US = 10_000L
+        private const val KEYFRAME_RETRY_NS = 500_000_000L
+        private const val MAX_INPUT_TIMEOUTS_BEFORE_RESET = 3
 
         /**
          * Scan an Annex B byte stream and extract the first SPS (NAL type 7) and PPS (NAL type 8),
