@@ -1,0 +1,883 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>gliff-space — Stage 1 Design: Left / Right Auto-Align</title>
+<style>
+  :root {
+    --ink-primary: #1C1E21;
+    --ink-secondary: rgba(28, 30, 33, 0.70);
+    --ink-muted: rgba(28, 30, 33, 0.48);
+    --pico-blue: #2563EB;
+    --pico-blue-bright: #3377FF;
+    --pico-blue-soft: rgba(37, 99, 235, 0.11);
+    --glass-bg: rgba(246, 250, 255, 0.56);
+    --glass-pill-hover: rgba(255, 255, 255, 0.92);
+    --glass-rim: rgba(255, 255, 255, 0.80);
+    --glass-shadow: 0 20px 50px rgba(15, 23, 42, 0.13), 0 2px 8px rgba(15, 23, 42, 0.05);
+    --glass-bar-shadow: 0 12px 32px rgba(15, 23, 42, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    --divider: rgba(28, 30, 33, 0.16);
+    --dot-green: #16A34A;
+    --radius-augment: 32px;
+    --radius-pill: 18px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", Roboto, sans-serif;
+    --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: var(--font-sans);
+    color: var(--ink-primary);
+    background: linear-gradient(180deg, #DDEAF8 0%, #EDF3FA 38%, #F4F7FB 100%);
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; padding: 13px 28px;
+    background: rgba(244, 248, 254, 0.74);
+    backdrop-filter: blur(22px) saturate(165%);
+    -webkit-backdrop-filter: blur(22px) saturate(165%);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.88);
+  }
+
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-mark {
+    width: 34px; height: 34px; border-radius: 11px;
+    background: linear-gradient(135deg, #3377FF 0%, #60A5FA 100%);
+    box-shadow: 0 6px 16px rgba(51, 119, 255, 0.28), inset 0 1px 1px rgba(255, 255, 255, 0.65);
+    display: grid; place-items: center;
+    color: #fff; font-weight: 700; font-size: 15px; letter-spacing: -0.04em;
+  }
+  .brand-title { font-size: 15.5px; font-weight: 700; letter-spacing: -0.02em; }
+  .brand-sub { font-size: 12px; color: var(--ink-secondary); }
+
+  .nav-pills {
+    display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.45); border: 1px solid rgba(255, 255, 255, 0.82);
+  }
+  .nav-link {
+    text-decoration: none; color: var(--ink-secondary);
+    font-size: 12.5px; font-weight: 500; padding: 7px 14px; border-radius: 999px;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .nav-link:hover, .nav-link.active {
+    background: var(--glass-pill-hover); color: var(--ink-primary);
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  }
+
+  .stage-badge {
+    font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+    color: var(--pico-blue); background: rgba(51, 119, 255, 0.11);
+    border: 1px solid rgba(51, 119, 255, 0.24);
+    padding: 5px 12px; border-radius: 999px;
+  }
+
+  .container {
+    max-width: 1380px; margin: 0 auto; padding: 26px 24px 80px;
+    display: flex; flex-direction: column; gap: 28px;
+  }
+
+  .section-head {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    flex-wrap: wrap; gap: 12px; margin-bottom: 14px;
+  }
+  .section-eyebrow {
+    font-size: 11px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--pico-blue); margin-bottom: 4px;
+  }
+  .section-title { font-size: 22px; font-weight: 700; letter-spacing: -0.025em; }
+  .section-desc { font-size: 13.5px; color: var(--ink-secondary); max-width: 720px; line-height: 1.5; }
+
+  .stage-shell {
+    position: relative; border-radius: 32px; overflow: hidden;
+    box-shadow: 0 28px 70px rgba(15, 23, 42, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.88);
+    background:
+      radial-gradient(ellipse 90% 55% at 50% 18%, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0) 65%),
+      linear-gradient(180deg,
+        #7DB3E8 0%,
+        #A6CEF2 34%,
+        #D5E8F7 54%,
+        #5CA6BE 55.5%,
+        #7BBCCC 60%,
+        #E4DCCE 63.5%,
+        #EFEAE0 82%,
+        #E5DDD0 100%);
+  }
+
+  .stage-toolbar {
+    position: relative; z-index: 12;
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 10px; padding: 12px 20px;
+    background: rgba(246, 250, 255, 0.58);
+    backdrop-filter: blur(22px) saturate(165%);
+    -webkit-backdrop-filter: blur(22px) saturate(165%);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.75);
+  }
+
+  .control-group { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+  .control-label {
+    font-size: 10.5px; font-weight: 700; color: var(--ink-secondary);
+    text-transform: uppercase; letter-spacing: 0.06em; margin-right: 4px;
+  }
+
+  /* Eye-Focus-Only Ghost-on-Glass Cloud Crystal Button */
+  .crystal-btn {
+    appearance: none; border: none; background: transparent;
+    color: var(--ink-primary); font-family: var(--font-sans);
+    font-size: 12.5px; font-weight: 500; height: 34px; padding: 0 12px;
+    border-radius: var(--radius-pill); cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+    transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
+    white-space: nowrap;
+  }
+  .crystal-btn:hover, .crystal-btn:focus-visible {
+    background: var(--glass-pill-hover);
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
+    outline: none;
+  }
+  .crystal-btn.is-active { color: var(--pico-blue); font-weight: 600; }
+  .crystal-btn:disabled { opacity: 0.36; cursor: not-allowed; }
+  .crystal-btn:disabled:hover { background: transparent; box-shadow: none; }
+
+  .crystal-divider { width: 1px; height: 18px; background: var(--divider); margin: 0 2px; }
+
+  .spatial-viewport {
+    position: relative; min-height: 490px;
+    padding: 38px 26px 66px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    perspective: 1450px; overflow: hidden;
+  }
+
+  .horizon-arc {
+    position: absolute; inset: auto 8% 20px 8%; height: 92px;
+    border-radius: 50%; border: 1.5px dashed rgba(37, 99, 235, 0.25);
+    transform: rotateX(72deg); pointer-events: none;
+  }
+
+  .status-strip {
+    position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 10px;
+    font-family: var(--font-mono); font-size: 11px; color: rgba(28, 30, 33, 0.72);
+    background: rgba(255, 255, 255, 0.68); backdrop-filter: blur(14px);
+    padding: 5px 14px; border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.85); white-space: nowrap;
+  }
+
+  .window-row {
+    display: flex; align-items: center; justify-content: center;
+    transform-style: preserve-3d; width: 100%; max-width: 1280px;
+    transition: gap 220ms ease;
+  }
+
+  .gap-indicator {
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
+    color: var(--pico-blue); font-family: var(--font-mono);
+    font-size: 10px; font-weight: 700; user-select: none; flex-shrink: 0;
+  }
+  .gap-line { width: 24px; height: 2px; background: rgba(37, 99, 235, 0.55); position: relative; }
+  .gap-line::before, .gap-line::after {
+    content: ""; position: absolute; top: -3px; width: 2px; height: 8px;
+    background: rgba(37, 99, 235, 0.72);
+  }
+  .gap-line::before { left: 0; }
+  .gap-line::after { right: 0; }
+
+  /* Optional ghost wing preview when empty */
+  .ghost-slot {
+    width: 220px; height: 174px;
+    border: 2px dashed rgba(37, 99, 235, 0.36);
+    border-radius: 22px;
+    background: rgba(255, 255, 255, 0.24);
+    backdrop-filter: blur(8px);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 6px; padding: 14px; cursor: pointer; color: var(--pico-blue);
+    transition: background 140ms ease, border-color 140ms ease, transform 220ms ease;
+  }
+  .ghost-slot.wing-left  { transform: rotateY(14deg) translateZ(-12px); }
+  .ghost-slot.wing-right { transform: rotateY(-14deg) translateZ(-12px); }
+  .ghost-slot:hover { background: rgba(255, 255, 255, 0.52); border-color: rgba(37, 99, 235, 0.78); }
+  .ghost-slot-title { font-size: 13px; font-weight: 700; }
+  .ghost-slot-sub { font-family: var(--font-mono); font-size: 10px; opacity: 0.85; text-align: center; }
+
+  /* Spatial Window Unit */
+  .spatial-window-unit {
+    position: relative; display: flex; flex-direction: column; align-items: center;
+    transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+    transform-style: preserve-3d;
+    animation: popIn 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @keyframes popIn {
+    from { opacity: 0; transform: translateY(12px) scale(0.94); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .spatial-window-unit.slot-left  { transform: rotateY(14deg) translateZ(-10px); }
+  .spatial-window-unit.slot-right { transform: rotateY(-14deg) translateZ(-10px); }
+
+  .desktop-frame {
+    position: relative; border-radius: 22px; overflow: hidden;
+    background: #171B26;
+    box-shadow: 0 22px 52px rgba(15, 23, 42, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.65);
+    transition: width 300ms ease, height 300ms ease, box-shadow 180ms ease;
+    cursor: pointer;
+  }
+  .spatial-window-unit.focused .desktop-frame {
+    box-shadow:
+      0 26px 64px rgba(15, 23, 42, 0.28),
+      0 0 0 2px rgba(51, 119, 255, 0.78),
+      0 0 0 5px rgba(255, 255, 255, 0.45);
+  }
+
+  .desktop-frame.mode-mirror    { width: 382px; height: 239px; }
+  .desktop-frame.mode-ultrawide { width: 446px; height: 186px; }
+  .desktop-frame.mode-compact   { width: 334px; height: 188px; }
+
+  .hypr-screen {
+    position: absolute; inset: 0; padding: 10px;
+    display: flex; flex-direction: column; gap: 7px;
+    background:
+      radial-gradient(circle at 20% 22%, rgba(96, 165, 250, 0.26), transparent 46%),
+      radial-gradient(circle at 80% 78%, rgba(167, 139, 250, 0.22), transparent 50%),
+      linear-gradient(135deg, #1E2538 0%, #151A28 100%);
+    color: #E2E8F0;
+  }
+  .hypr-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    font-family: var(--font-mono); font-size: 9px; color: rgba(226, 232, 240, 0.85);
+    padding: 3px 8px; border-radius: 7px; background: rgba(15, 23, 42, 0.56);
+  }
+  .hypr-tiles { flex: 1; display: grid; grid-template-columns: 1.2fr 1fr; gap: 7px; }
+  .hypr-tile {
+    border-radius: 8px; background: rgba(248, 250, 252, 0.93); color: #1E293B;
+    padding: 8px 9px; font-family: var(--font-mono); font-size: 9px; line-height: 1.45;
+    overflow: hidden; box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.35);
+  }
+  .hypr-tile.dark {
+    background: rgba(15, 23, 42, 0.88); color: #CBD5E1;
+    box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.22);
+  }
+
+  .slot-badge {
+    position: absolute; top: 9px; right: 9px; z-index: 3;
+    font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+    padding: 3px 9px; border-radius: 999px;
+    color: var(--ink-primary); background: rgba(255, 255, 255, 0.88);
+    backdrop-filter: blur(10px); box-shadow: 0 2px 8px rgba(15, 23, 42, 0.14);
+  }
+
+  .pico-grab-bar { display: flex; align-items: center; gap: 7px; margin-top: 7px; }
+  .grab-close {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: rgba(255, 255, 255, 0.78); box-shadow: 0 1px 4px rgba(15, 23, 42, 0.16);
+    cursor: pointer;
+  }
+  .grab-pill {
+    width: 64px; height: 6px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.85); box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+  }
+
+  /* Bottom Cloud Crystal Augment (Strictly Outside Bottom Edge) */
+  .augment-bar {
+    margin-top: 9px;
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 5px 10px; border-radius: var(--radius-augment);
+    background: var(--glass-bg);
+    backdrop-filter: blur(26px) saturate(175%);
+    -webkit-backdrop-filter: blur(26px) saturate(175%);
+    border: 1px solid var(--glass-rim);
+    box-shadow: var(--glass-bar-shadow);
+    max-width: 100%;
+  }
+  .augment-bar .crystal-btn { height: 28px; padding: 0 8px; font-size: 11px; border-radius: 14px; }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dot-green); flex-shrink: 0; }
+
+  /* Inline Two-Choice Split inside Augment (Zero Clipping!) */
+  .inline-picker {
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 0 3px; border-radius: 16px;
+    background: rgba(255, 255, 255, 0.42);
+    animation: fadeSlide 150ms ease;
+  }
+  @keyframes fadeSlide {
+    from { opacity: 0; transform: scale(0.95); }
+    to   { opacity: 1; transform: scale(1); }
+  }
+
+  /* Grid & Cards */
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+  @media (max-width: 980px) {
+    .grid-2 { grid-template-columns: 1fr; }
+    .window-row { flex-wrap: wrap; gap: 16px !important; }
+    .spatial-window-unit.slot-left,
+    .spatial-window-unit.slot-right,
+    .ghost-slot.wing-left,
+    .ghost-slot.wing-right { transform: none; }
+  }
+
+  .glass-card {
+    border-radius: 26px; padding: 22px 24px;
+    background: rgba(255, 255, 255, 0.74);
+    backdrop-filter: blur(20px) saturate(150%);
+    -webkit-backdrop-filter: blur(20px) saturate(150%);
+    border: 1px solid rgba(255, 255, 255, 0.94);
+    box-shadow: var(--glass-shadow);
+  }
+  .card-title { font-size: 15.5px; font-weight: 700; letter-spacing: -0.015em; margin-bottom: 6px; }
+  .card-sub { font-size: 13px; color: var(--ink-secondary); line-height: 1.5; margin-bottom: 14px; }
+
+  .radar-wrap {
+    border-radius: 20px; background: rgba(244, 248, 254, 0.92);
+    border: 1px solid rgba(203, 213, 225, 0.6); padding: 14px;
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+  }
+
+  .slot-matrix { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+  @media (max-width: 680px) { .slot-matrix { grid-template-columns: 1fr; } }
+  .slot-cell {
+    border-radius: 16px; padding: 12px 13px;
+    background: rgba(248, 250, 254, 0.9);
+    border: 1px solid rgba(203, 213, 225, 0.65);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .slot-cell.occupied { border-color: rgba(37, 99, 235, 0.45); background: rgba(235, 242, 255, 0.65); }
+  .slot-cell-top { display: flex; align-items: center; justify-content: space-between; }
+  .slot-cell-name { font-family: var(--font-mono); font-size: 11.5px; font-weight: 700; }
+  .slot-cell-state { font-size: 11px; color: var(--ink-secondary); }
+  .pill-tag {
+    font-family: var(--font-mono); font-size: 10px; font-weight: 600;
+    padding: 3px 8px; border-radius: 999px;
+  }
+  .pill-tag.busy { background: rgba(37, 99, 235, 0.14); color: var(--pico-blue); }
+  .pill-tag.free { background: rgba(22, 163, 74, 0.12); color: #15803D; }
+
+  .bar-flow-box {
+    border-radius: 22px; padding: 22px 16px;
+    display: flex; flex-direction: column; align-items: center; gap: 14px;
+    background:
+      radial-gradient(circle at 22% 30%, rgba(255, 255, 255, 0.55), transparent 55%),
+      linear-gradient(135deg, #8AC0EE 0%, #B8D9F6 52%, #E8E1D3 100%);
+    border: 1px solid rgba(255, 255, 255, 0.85);
+  }
+  .flow-label {
+    font-size: 11.5px; color: rgba(28, 30, 33, 0.78);
+    background: rgba(255, 255, 255, 0.66); padding: 4px 12px; border-radius: 999px;
+  }
+
+  .spec-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .spec-table th, .spec-table td {
+    text-align: left; padding: 9px 11px; border-bottom: 1px solid rgba(203, 213, 225, 0.55);
+  }
+  .spec-table th {
+    font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-secondary);
+  }
+  code, .inline-code {
+    font-family: var(--font-mono); font-size: 11.5px;
+    background: rgba(37, 99, 235, 0.08); color: #1D4ED8;
+    padding: 2px 6px; border-radius: 6px;
+  }
+  pre.code-block {
+    font-family: var(--font-mono); font-size: 11.5px; line-height: 1.55;
+    padding: 15px 17px; border-radius: 18px;
+    background: rgba(241, 245, 252, 0.92);
+    border: 1px solid rgba(203, 213, 225, 0.72);
+    color: #1E293B; overflow-x: auto;
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">gs</div>
+    <div>
+      <div class="brand-title">gliff-space · Stage 1 Design (Left / Right Auto-Align)</div>
+      <div class="brand-sub">PICO OS 6.3 Shared Space · Cloud Crystal Day Theme · 2-Choice Window Placement</div>
+    </div>
+  </div>
+  <nav class="nav-pills">
+    <a class="nav-link active" href="#prototype">Live Prototype</a>
+    <a class="nav-link" href="#bar-flow">Bottom Bar Flow</a>
+    <a class="nav-link" href="#slot-engine">Slot Geometry</a>
+    <a class="nav-link" href="#implementation">Code Plan</a>
+  </nav>
+  <span class="stage-badge">LEFT · CENTER · RIGHT</span>
+</header>
+
+<main class="container">
+
+  <!-- 1. INTERACTIVE PROTOTYPE -->
+  <section id="prototype">
+    <div class="section-head">
+      <div>
+        <div class="section-eyebrow">Stage 1 Interactive Prototype</div>
+        <h1 class="section-title">Press <code>New Window</code> → Pick <code>← Left</code> or <code>Right →</code></h1>
+      </div>
+      <p class="section-desc">
+        Simple, horizontal 3-screen cockpit: your primary <strong>Center</strong> monitor plus dedicated <strong>Left</strong> and <strong>Right</strong> wing windows aligned at <code>56 dp</code> along PICO OS 6.3's ergonomic viewing arc. Try pressing <strong>New Window</strong> on the bottom bar below!
+      </p>
+    </div>
+
+    <div class="stage-shell">
+      <div class="stage-toolbar">
+        <div class="control-group">
+          <span class="control-label">Primary Mode</span>
+          <button class="crystal-btn is-active" id="btnModeMirror" onclick="setBaseMode('mirror')">Mirror (3072×1920 @ 2×)</button>
+          <button class="crystal-btn" id="btnModeHeadless" onclick="setBaseMode('headless')">Headless 4K (3840×1600 @ 2×)</button>
+        </div>
+        <div class="control-group">
+          <span class="control-label">Gap</span>
+          <button class="crystal-btn" data-gap="14" onclick="setGap(14, 40)">40 dp</button>
+          <button class="crystal-btn is-active" data-gap="22" onclick="setGap(22, 56)">56 dp (PICO Default)</button>
+          <button class="crystal-btn" data-gap="32" onclick="setGap(32, 72)">72 dp</button>
+          <div class="crystal-divider"></div>
+          <button class="crystal-btn" onclick="resetDemo()">Reset</button>
+        </div>
+      </div>
+
+      <div class="spatial-viewport">
+        <div class="horizon-arc"></div>
+        <div class="window-row" id="windowRow"></div>
+        <div class="status-strip" id="statusStrip"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. BOTTOM AUGMENT INTERACTION FLOW -->
+  <section id="bar-flow">
+    <div class="section-head">
+      <div>
+        <div class="section-eyebrow">Bottom Cloud Crystal Augment Interaction</div>
+        <h2 class="section-title">Inline Two-Choice Expand (Zero Clipping, Eye-Focus-Only Pills)</h2>
+      </div>
+      <p class="section-desc">
+        Because PICO's floating <code>Augment</code> clips content to its own pill container, tapping <strong>New Window</strong> expands cleanly <em>inline</em> inside the same Cloud Crystal glass bar into <strong>← Left</strong>, <strong>Right →</strong>, and <strong>×</strong> — keeping the exact compositor-level eye-focus capsule behavior on every button.
+      </p>
+    </div>
+
+    <div class="glass-card">
+      <div class="bar-flow-box">
+        <span class="flow-label">Step 1 · Default state (resting — only the eye-focused button shows its white capsule)</span>
+        <div class="augment-bar" style="margin-top:0; padding:7px 12px;">
+          <button class="crystal-btn"><span class="status-dot"></span><strong>XWC-P (Mirror)</strong> <span style="opacity:.6">×</span></button>
+          <div class="crystal-divider"></div>
+          <button class="crystal-btn">3072×1920</button>
+          <button class="crystal-btn is-active">Super ✓</button>
+          <button class="crystal-btn is-active">Audio ✓</button>
+          <button class="crystal-btn">Capture</button>
+          <div class="crystal-divider"></div>
+          <button class="crystal-btn">Config</button>
+          <button class="crystal-btn">+ Host</button>
+          <button class="crystal-btn is-active">New Window</button>
+          <button class="crystal-btn">▾</button>
+        </div>
+
+        <span class="flow-label">Step 2 · After pressing <strong>New Window</strong> → inline <strong>← Left</strong> / <strong>Right →</strong> choices</span>
+        <div class="augment-bar" style="margin-top:0; padding:7px 12px;">
+          <button class="crystal-btn"><span class="status-dot"></span><strong>XWC-P (Mirror)</strong> <span style="opacity:.6">×</span></button>
+          <div class="crystal-divider"></div>
+          <button class="crystal-btn">3072×1920</button>
+          <button class="crystal-btn is-active">Super ✓</button>
+          <button class="crystal-btn is-active">Audio ✓</button>
+          <button class="crystal-btn">Capture</button>
+          <div class="crystal-divider"></div>
+          <button class="crystal-btn">Config</button>
+          <button class="crystal-btn">+ Host</button>
+          <span class="inline-picker">
+            <button class="crystal-btn is-active">← Left</button>
+            <button class="crystal-btn is-active">Right →</button>
+            <button class="crystal-btn" title="Cancel">×</button>
+          </span>
+          <button class="crystal-btn">▾</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. SLOT GEOMETRY & RADAR -->
+  <section id="slot-engine">
+    <div class="section-head">
+      <div>
+        <div class="section-eyebrow">Spatial Geometry &amp; Slot State</div>
+        <h2 class="section-title">Symmetrical 3-Slot Cockpit (<code>LEFT</code> · <code>CENTER</code> · <code>RIGHT</code>)</h2>
+      </div>
+      <p class="section-desc">
+        Both wings always anchor to the primary <strong>Center</strong> window at <code>56 dp</code> using <code>Placement.left()</code> and <code>Placement.right()</code>. Closing a wing frees its slot immediately; if a wing is already open, tapping that side brings it to focus (or spawns beside it if desired).
+      </p>
+    </div>
+
+    <div class="grid-2">
+      <div class="glass-card">
+        <div class="card-title">Top-Down 1.75 m Ergonomic Arc (Live)</div>
+        <div class="card-sub">PICO OS automatically turns the Left and Right windows perpendicular to your head along the viewing arc.</div>
+        <div class="radar-wrap">
+          <svg id="radarSvg" viewBox="0 0 540 260" width="100%" height="245" aria-label="Top-down Left-Center-Right arc"></svg>
+        </div>
+      </div>
+
+      <div class="glass-card">
+        <div class="card-title">Live Slot Registry &amp; Placement Call</div>
+        <div class="card-sub">Tracks the 3 slots cleanly across `MainActivity` create/destroy lifecycles.</div>
+        <div class="slot-matrix" id="slotMatrix"></div>
+        <div style="margin-top: 14px;">
+          <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-secondary); margin-bottom: 6px;">Last Placement Call</div>
+          <pre class="code-block" id="lastCallCode" style="padding: 11px 14px; font-size: 11px;"></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. STAGE 1 CODE PLAN -->
+  <section id="implementation">
+    <div class="section-head">
+      <div>
+        <div class="section-eyebrow">Stage 1 Implementation Blueprint</div>
+        <h2 class="section-title">Exact Files to Add &amp; Update in <code>gliff-space</code></h2>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="glass-card">
+        <div class="card-title">File-by-File Changes</div>
+        <table class="spec-table">
+          <thead><tr><th>File</th><th>Role</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><code>GliffSpatialApplication.kt</code> <span class="pill-tag free">NEW</span></td>
+              <td>Extends <code>SpatialApplication</code>; registers primary <code>DefaultWindowContainer</code> and secondary <code>WindowContainer</code> with <code>Placement.left / Placement.right</code> (56 dp).</td>
+            </tr>
+            <tr>
+              <td><code>SpatialWindowSlotPlanner.kt</code> <span class="pill-tag free">NEW</span></td>
+              <td>Tracks <code>CENTER</code>, <code>LEFT</code>, and <code>RIGHT</code> slots, hands off pending <code>LEFT</code>/<code>RIGHT</code> placement to the container DSL, and releases slots on destroy.</td>
+            </tr>
+            <tr>
+              <td><code>AndroidManifest.xml</code> <span class="pill-tag busy">EDIT</span></td>
+              <td>Wires <code>android:name=".GliffSpatialApplication"</code> and container metadata.</td>
+            </tr>
+            <tr>
+              <td><code>MainActivity.kt</code> <span class="pill-tag busy">EDIT</span></td>
+              <td>Spawns Left or Right window via <code>openWindowContainer(id, tag, bundle)</code> and tracks slot availability for the bottom bar.</td>
+            </tr>
+            <tr>
+              <td><code>SpatialControlAugment.kt</code> <span class="pill-tag busy">EDIT</span></td>
+              <td>Tapping <strong>New Window</strong> toggles inline <strong>← Left</strong> · <strong>Right →</strong> · <strong>×</strong> choices with eye-focus-only Cloud Crystal pills.</td>
+            </tr>
+            <tr>
+              <td><code>SpatialWindowSlotPlannerTest.kt</code> <span class="pill-tag free">NEW</span></td>
+              <td>Unit tests for Left/Right allocation, reuse on close, and pending placement consumption.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="glass-card">
+        <div class="card-title">PICO SDK 6.3.4 <code>Placement</code> Hook</div>
+        <div class="card-sub">Both Left and Right wings anchor cleanly to the Center window with PICO OS's default 56 dp gap.</div>
+<pre class="code-block">enum class WindowSide { LEFT, RIGHT }
+
+WindowContainer(
+    id = WINDOW_ID_WING,
+    form = Form.Planar,
+    properties = {
+        targetActivity = MainActivity::class.java
+        enableMaterialBackground = false
+        defaultResizeRestriction =
+            ContainerResizeRestriction.NonUniformResizable
+    },
+    placement = {
+        val side = SpatialWindowSlotPlanner.consumePendingSide()
+        val anchor = containers.firstOrNull { it.id == WINDOW_ID_PRIMARY }
+            ?: containers.firstOrNull { it.state.isFocused }
+        when {
+            anchor == null || side == null -> Placement.none()
+            side == WindowSide.LEFT  -> Placement.left(anchor, 56.dp)
+            else                     -> Placement.right(anchor, 56.dp)
+        }
+    },
+)</pre>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+  const state = {
+    baseMode: 'mirror',
+    gapPx: 22,
+    gapDp: 56,
+    focusedSlot: 'center',
+    pickerOpenFor: null,
+    lastCall: 'DefaultWindowContainer(id = "gliff_primary") // Primary Center window at 1.75 m',
+    slots: {
+      left: null,
+      center: {
+        slot: 'center', tag: 'gliff_primary',
+        mode: 'mirror', title: 'XWC-P (Mirror)', res: '3072×1920',
+        audio: true
+      },
+      right: null
+    }
+  };
+
+  function setBaseMode(mode) {
+    state.baseMode = mode;
+    document.getElementById('btnModeMirror').classList.toggle('is-active', mode === 'mirror');
+    document.getElementById('btnModeHeadless').classList.toggle('is-active', mode === 'headless');
+    const c = state.slots.center;
+    c.mode = mode === 'headless' ? 'ultrawide' : 'mirror';
+    c.title = mode === 'headless' ? 'XWC-P (Headless 4K)' : 'XWC-P (Mirror)';
+    c.res = mode === 'headless' ? '3840×1600' : '3072×1920';
+    render();
+  }
+
+  function setGap(px, dp) {
+    state.gapPx = px;
+    state.gapDp = dp;
+    document.querySelectorAll('[data-gap]').forEach(b => {
+      b.classList.toggle('is-active', Number(b.dataset.gap) === px);
+    });
+    render();
+  }
+
+  function openSide(side, evt) {
+    if (evt) evt.stopPropagation();
+    if (state.slots[side]) {
+      state.focusedSlot = side;
+      state.pickerOpenFor = null;
+      state.lastCall = `openWindowContainer(id = "gliff_wing", tag = "wing-${side}") // reused existing ${side.toUpperCase()} window`;
+      render();
+      return;
+    }
+    const isH = state.baseMode === 'headless';
+    state.slots[side] = {
+      slot: side,
+      tag: `wing-${side}`,
+      mode: isH ? 'ultrawide' : 'mirror',
+      title: isH ? `${side === 'left' ? 'Left' : 'Right'} (4K UW)` : `${side === 'left' ? 'Left' : 'Right'} (Virtual)`,
+      res: isH ? '3840×1600' : '3072×1920',
+      audio: false
+    };
+    state.focusedSlot = side;
+    state.pickerOpenFor = null;
+    const fn = side === 'left' ? 'Placement.left' : 'Placement.right';
+    state.lastCall =
+      `openWindowContainer(\n` +
+      `  id = "gliff_wing",\n` +
+      `  tag = "wing-${side}",\n` +
+      `  placement = ${fn}(anchor = "gliff_primary", ${state.gapDp}.dp)\n` +
+      `)`;
+    render();
+  }
+
+  function closeWing(side, evt) {
+    if (evt) evt.stopPropagation();
+    if (side === 'center' || !state.slots[side]) return;
+    state.slots[side] = null;
+    if (state.focusedSlot === side) state.focusedSlot = 'center';
+    state.pickerOpenFor = null;
+    state.lastCall = `SpatialWindowSlotPlanner.releaseSlot("wing-${side}") // ${side.toUpperCase()} slot is free again`;
+    render();
+  }
+
+  function focusSlot(slot) {
+    state.focusedSlot = slot;
+    state.pickerOpenFor = null;
+    render();
+  }
+
+  function togglePicker(slot, evt) {
+    evt.stopPropagation();
+    state.pickerOpenFor = state.pickerOpenFor === slot ? null : slot;
+    render();
+  }
+
+  function toggleAudio(slot, evt) {
+    evt.stopPropagation();
+    const target = state.slots[slot];
+    if (!target) return;
+    const next = !target.audio;
+    ['left', 'center', 'right'].forEach(s => { if (state.slots[s]) state.slots[s].audio = false; });
+    target.audio = next;
+    render();
+  }
+
+  function resetDemo() {
+    state.slots.left = null;
+    state.slots.right = null;
+    state.focusedSlot = 'center';
+    state.pickerOpenFor = null;
+    state.lastCall = 'DefaultWindowContainer(id = "gliff_primary") // Primary Center window at 1.75 m';
+    render();
+  }
+
+  function renderWindow(w, compact) {
+    const isFocused = w.slot === state.focusedSlot;
+    const modeClass = compact ? 'mode-compact' : (w.mode === 'ultrawide' ? 'mode-ultrawide' : 'mode-mirror');
+    const badge = w.slot === 'center' ? 'Center' : `${w.slot === 'left' ? '← Left' : 'Right →'} · +${state.gapDp}dp`;
+    const apiText = w.slot === 'center' ? 'DefaultWindowContainer' : `Placement.${w.slot}(center, ${state.gapDp}.dp)`;
+    const pickerOpen = state.pickerOpenFor === w.slot;
+    const leftBusy = !!state.slots.left;
+    const rightBusy = !!state.slots.right;
+
+    const newWinControl = pickerOpen
+      ? `<span class="inline-picker" onclick="event.stopPropagation()">
+           <button class="crystal-btn ${!leftBusy ? 'is-active' : ''}" onclick="openSide('left', event)">${leftBusy ? '← Left (Focus)' : '← Left'}</button>
+           <button class="crystal-btn ${!rightBusy ? 'is-active' : ''}" onclick="openSide('right', event)">${rightBusy ? 'Right → (Focus)' : 'Right →'}</button>
+           <button class="crystal-btn" title="Cancel" onclick="togglePicker('${w.slot}', event)">×</button>
+         </span>`
+      : `<button class="crystal-btn" onclick="togglePicker('${w.slot}', event)">New Window</button>`;
+
+    return `
+      <div class="spatial-window-unit slot-${w.slot} ${isFocused ? 'focused' : ''}" onclick="focusSlot('${w.slot}')">
+        <div class="desktop-frame ${modeClass}">
+          <span class="slot-badge">${badge}</span>
+          <div class="hypr-screen">
+            <div class="hypr-bar">
+              <span>◆ ${w.title}</span>
+              <span>${w.res} @ 2× · 60fps</span>
+            </div>
+            <div class="hypr-tiles">
+              <div class="hypr-tile">
+                <div><span style="color:#2563EB">slot</span>: ${w.slot.toUpperCase()}</div>
+                <div>tag: ${w.tag}</div>
+                <div>mode: ${w.mode}</div>
+              </div>
+              <div class="hypr-tile dark">
+                <div style="color:#60A5FA">$ gliff-server</div>
+                <div style="color:#86EFAC">✓ ${apiText}</div>
+                <div style="color:#94A3B8">audio: ${w.audio ? 'PICO-Headset' : 'muted'}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="pico-grab-bar">
+          <span class="grab-close" title="${w.slot === 'center' ? 'Primary window' : 'Close wing'}" onclick="closeWing('${w.slot}', event)"></span>
+          <span class="grab-pill"></span>
+        </div>
+        <div class="augment-bar">
+          <button class="crystal-btn" onclick="focusSlot('${w.slot}')">
+            <span class="status-dot"></span><strong>${w.title}</strong>
+            ${w.slot !== 'center' ? `<span onclick="closeWing('${w.slot}', event)" style="padding:0 3px;opacity:.6">×</span>` : ''}
+          </button>
+          <div class="crystal-divider"></div>
+          <button class="crystal-btn">${w.res}</button>
+          <button class="crystal-btn is-active">Super ✓</button>
+          <button class="crystal-btn ${w.audio ? 'is-active' : ''}" onclick="toggleAudio('${w.slot}', event)">${w.audio ? 'Audio ✓' : 'Muted'}</button>
+          <button class="crystal-btn">Config</button>
+          ${newWinControl}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderGhost(side) {
+    const label = side === 'left' ? '← Left Window' : 'Right Window →';
+    return `
+      <div class="ghost-slot wing-${side}" onclick="openSide('${side}', event)">
+        <div class="ghost-slot-title">+ ${label}</div>
+        <div class="ghost-slot-sub">Placement.${side}(center, ${state.gapDp}.dp)</div>
+      </div>
+    `;
+  }
+
+  function renderRadar() {
+    const svg = document.getElementById('radarSvg');
+    const cx = 270, cy = 228, R = 166;
+    const angles = { left: -34, center: 0, right: 34 };
+    let out = [];
+
+    out.push(`<path d="M ${cx - 186} ${cy - 60} A ${R} ${R} 0 0 1 ${cx + 186} ${cy - 60}" fill="none" stroke="rgba(37,99,235,0.26)" stroke-width="2" stroke-dasharray="6 6"/>`);
+    out.push(`<path d="M ${cx} ${cy} L ${cx - 168} ${cy - 130} A 210 210 0 0 1 ${cx + 168} ${cy - 130} Z" fill="rgba(51,119,255,0.06)"/>`);
+    out.push(`<circle cx="${cx}" cy="${cy}" r="13" fill="#2563EB" opacity="0.16"/>`);
+    out.push(`<circle cx="${cx}" cy="${cy}" r="6.5" fill="#2563EB"/>`);
+    out.push(`<text x="${cx}" y="${cy + 22}" text-anchor="middle" font-size="11" font-weight="600" fill="#1C1E21">User (1.75 m radius)</text>`);
+
+    ['left', 'center', 'right'].forEach(slot => {
+      const w = state.slots[slot];
+      const deg = angles[slot];
+      const rad = (deg - 90) * Math.PI / 180;
+      const x = cx + Math.cos(rad) * R;
+      const y = cy + Math.sin(rad) * R;
+
+      if (!w) {
+        out.push(`
+          <g transform="translate(${x.toFixed(1)}, ${y.toFixed(1)}) rotate(${deg})">
+            <rect x="-36" y="-7" width="72" height="14" rx="7" fill="rgba(37,99,235,0.06)" stroke="#2563EB" stroke-width="1.3" stroke-dasharray="4 3"/>
+            <text x="0" y="-12" text-anchor="middle" font-size="9.5" font-weight="600" fill="#2563EB">${slot.toUpperCase()} (FREE)</text>
+          </g>
+        `);
+        return;
+      }
+
+      const isFocused = slot === state.focusedSlot;
+      const barW = w.mode === 'ultrawide' ? 86 : 74;
+      out.push(`<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${isFocused ? 'rgba(37,99,235,0.45)' : 'rgba(100,116,139,0.22)'}" stroke-width="1.5" stroke-dasharray="3 4"/>`);
+      out.push(`
+        <g transform="translate(${x.toFixed(1)}, ${y.toFixed(1)}) rotate(${deg})">
+          <rect x="${-barW/2}" y="-7" width="${barW}" height="14" rx="7"
+                fill="${isFocused ? '#2563EB' : '#FFFFFF'}"
+                stroke="${isFocused ? '#1D4ED8' : '#94A3B8'}" stroke-width="1.6"/>
+          <text x="0" y="-13" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1C1E21">${slot.toUpperCase()}</text>
+          <text x="0" y="21" text-anchor="middle" font-size="9" font-family="monospace" fill="#475569">${w.res}</text>
+        </g>
+      `);
+    });
+
+    svg.innerHTML = out.join('');
+  }
+
+  function renderSlotMatrix() {
+    document.getElementById('slotMatrix').innerHTML = ['left', 'center', 'right'].map(slot => {
+      const w = state.slots[slot];
+      return `
+        <div class="slot-cell ${w ? 'occupied' : ''}">
+          <div class="slot-cell-top">
+            <span class="slot-cell-name">${slot.toUpperCase()}</span>
+            <span class="pill-tag ${w ? 'busy' : 'free'}">${w ? 'OPEN' : 'FREE'}</span>
+          </div>
+          <div class="slot-cell-state">${w ? `${w.title} · ${w.tag}` : `Placement.${slot}(center, ${state.gapDp}.dp)`}</div>
+        </div>
+      `;
+    }).join('');
+    document.getElementById('lastCallCode').textContent = state.lastCall;
+  }
+
+  function render() {
+    const openCount = ['left', 'center', 'right'].filter(s => !!state.slots[s]).length;
+    const compact = openCount === 3;
+    const row = document.getElementById('windowRow');
+    row.style.gap = `${state.gapPx}px`;
+
+    const leftHtml = state.slots.left ? renderWindow(state.slots.left, compact) : renderGhost('left');
+    const centerHtml = renderWindow(state.slots.center, compact);
+    const rightHtml = state.slots.right ? renderWindow(state.slots.right, compact) : renderGhost('right');
+    const gapHtml = `<div class="gap-indicator"><div class="gap-line"></div><span>${state.gapDp} dp</span></div>`;
+
+    row.innerHTML = leftHtml + gapHtml + centerHtml + gapHtml + rightHtml;
+
+    document.getElementById('statusStrip').innerHTML =
+      `<span><strong>${openCount}/3</strong> windows active</span> · ` +
+      `<span>Left: <strong>${state.slots.left ? 'Open' : 'Free'}</strong></span> · ` +
+      `<span>Right: <strong>${state.slots.right ? 'Open' : 'Free'}</strong></span> · ` +
+      `<span>Gap: <strong>${state.gapDp} dp</strong></span>`;
+
+    renderRadar();
+    renderSlotMatrix();
+  }
+
+  document.addEventListener('click', () => {
+    if (state.pickerOpenFor !== null) {
+      state.pickerOpenFor = null;
+      render();
+    }
+  });
+
+  render();
+</script>
+</body>
+</html>

@@ -34,8 +34,8 @@ class ProfileCryptoAndReconnectTest {
 
         // Tampering with ciphertext must fail GCM authentication
         val chars = enc1.toCharArray()
-        val lastIdx = chars.lastIndex - 2
-        chars[lastIdx] = if (chars[lastIdx] == 'A') 'B' else 'A'
+        val tamperIdx = 28 // inside Base64-encoded ciphertext (well before trailing padding)
+        chars[tamperIdx] = if (chars[tamperIdx] == 'A') 'B' else 'A'
         try {
             ProfileCrypto.decrypt(String(chars), key)
             fail("Expected AEADBadTagException on tampered ciphertext")

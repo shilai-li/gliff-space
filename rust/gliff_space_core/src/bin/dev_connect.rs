@@ -94,6 +94,7 @@ fn main() -> Result<()> {
         max_width: 3840,
         max_height: 2160,
         auto_ack_frames: true,
+        monitor_placement: None,
     };
 
     let (handle, mut events) = spawn_session(cfg);

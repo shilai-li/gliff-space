@@ -32,6 +32,43 @@ pub enum TransportConfig {
     },
 }
 
+/// Side where a headless wing monitor should be aligned relative to its Hyprland anchor monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorSide {
+    Left,
+    Right,
+}
+
+impl MonitorSide {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "LEFT" => Some(Self::Left),
+            "RIGHT" => Some(Self::Right),
+            _ => None,
+        }
+    }
+}
+
+/// Requested Hyprland virtual monitor alignment relative to an anchor output (e.g. `eDP-1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorPlacement {
+    pub side: MonitorSide,
+    pub anchor_output: Option<String>,
+}
+
+/// Parsed Hyprland monitor entry from `hyprctl monitors`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HyprMonitorInfo {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub scale: f32,
+    pub focused: bool,
+    pub headless: bool,
+}
+
 /// Primary physical monitor mode detected on a remote Hyprland host over SSH.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HostMonitorMode {
@@ -112,6 +149,76 @@ impl SshAudioSpawner {
             .context("timed out starting remote audio capture")?
             .context("failed to exec remote audio capture")?;
         Ok(Box::new(channel.into_stream()))
+    }
+
+    /// Position a headless Hyprland output (e.g. `gliff-1`) flush to the left or right of the
+    /// anchor output (`eDP-1` or another `gliff-*` output) at the same vertical center so cursor
+    /// transitions match PICO OS 6.3's Left/Right spatial window placement 1:1.
+    pub async fn align_hyprland_monitor(
+        &self,
+        output_name: &str,
+        placement: &MonitorPlacement,
+        view_width: u32,
+        view_height: u32,
+        scale_milli: u32,
+        fps_cap: u32,
+    ) {
+        if output_name.is_empty()
+            || !output_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        {
+            return;
+        }
+        let monitors_text = match run_hyprctl_over_ssh(&self.session, "hyprctl monitors").await {
+            Some(text) => text,
+            None => return,
+        };
+        let monitors = parse_hyprctl_monitors_full(&monitors_text);
+        let scale = (scale_milli.max(500) as f32 / 1000.0).clamp(0.5, 4.0);
+        let Some((target_x, target_y)) = compute_aligned_monitor_pos(
+            &monitors,
+            placement.anchor_output.as_deref(),
+            output_name,
+            placement.side,
+            view_width,
+            view_height,
+            scale,
+        ) else {
+            tracing::debug!(
+                output_name,
+                ?placement,
+                "could not resolve anchor monitor for Hyprland alignment"
+            );
+            return;
+        };
+
+        if monitors
+            .iter()
+            .any(|m| m.name == output_name && m.x == target_x && m.y == target_y)
+        {
+            return;
+        }
+
+        let fps = fps_cap.clamp(30, 240);
+        let scale_str = format_hypr_scale(scale);
+        // Hyprland 0.57+ (Lua config) uses `hyprctl eval "hl.monitor({ ... })"`;
+        // fall back to legacy `hyprctl keyword monitor` on older Hyprland releases.
+        let cmd = format!(
+            "RES=$(hyprctl eval \"hl.monitor({{ output = \\\"{output_name}\\\", mode = \\\"{view_width}x{view_height}@{fps}\\\", position = \\\"{target_x}x{target_y}\\\", scale = {scale_str} }})\" 2>/dev/null); \
+             case \"$RES\" in ok*) ;; *) hyprctl keyword monitor \"{output_name},{view_width}x{view_height}@{fps},{target_x}x{target_y},{scale_str}\" >/dev/null 2>&1 || true ;; esac"
+        );
+        tracing::info!(
+            output_name,
+            side = ?placement.side,
+            target_x,
+            target_y,
+            view_width,
+            view_height,
+            scale = %scale_str,
+            "aligning Hyprland headless monitor to match PICO wing placement"
+        );
+        let _ = run_hyprctl_over_ssh(&self.session, &cmd).await;
     }
 }
 
@@ -357,53 +464,74 @@ async fn connect_ssh(
     })
 }
 
-async fn probe_remote_hyprland_monitor(
+async fn run_hyprctl_over_ssh(
     session: &Handle<SshClientHandler>,
-) -> Option<HostMonitorMode> {
+    hyprctl_cmd: &str,
+) -> Option<String> {
     use tokio::io::AsyncReadExt;
 
     let channel = tokio::time::timeout(Duration::from_secs(2), session.channel_open_session())
         .await
         .ok()?
         .ok()?;
-    const PROBE_CMD: &str = "sh -c 'if [ -z \"$HYPRLAND_INSTANCE_SIGNATURE\" ]; then \
-        d=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr\"; \
-        for p in $(ls -1t \"$d\" 2>/dev/null); do \
-            if [ -S \"$d/$p/.socket.sock\" ]; then \
-                export HYPRLAND_INSTANCE_SIGNATURE=\"$p\"; break; \
-            fi; \
-        done; \
-    fi; hyprctl monitors'";
+    let wrapped = format!(
+        "sh -c 'if [ -z \"$HYPRLAND_INSTANCE_SIGNATURE\" ]; then \
+            d=\"${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}/hypr\"; \
+            for p in $(ls -1t \"$d\" 2>/dev/null); do \
+                if [ -S \"$d/$p/.socket.sock\" ]; then \
+                    export HYPRLAND_INSTANCE_SIGNATURE=\"$p\"; break; \
+                fi; \
+            done; \
+        fi; {hyprctl_cmd}'"
+    );
 
-    tokio::time::timeout(
-        Duration::from_secs(2),
-        channel.exec(true, PROBE_CMD),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    tokio::time::timeout(Duration::from_secs(2), channel.exec(true, wrapped))
+        .await
+        .ok()?
+        .ok()?;
 
     let mut stream = channel.into_stream();
     let mut out = String::new();
     let _ = tokio::time::timeout(Duration::from_secs(2), stream.read_to_string(&mut out)).await;
+    Some(out)
+}
+
+async fn probe_remote_hyprland_monitor(
+    session: &Handle<SshClientHandler>,
+) -> Option<HostMonitorMode> {
+    let out = run_hyprctl_over_ssh(session, "hyprctl monitors").await?;
     parse_hyprctl_monitors(&out)
 }
 
-/// Parse plain `hyprctl monitors` output and return the first non-headless monitor's
-/// `(width, height, scale)`, respecting focused monitor if present.
-pub fn parse_hyprctl_monitors(text: &str) -> Option<HostMonitorMode> {
-    let mut best: Option<(bool, HostMonitorMode)> = None;
+fn format_hypr_scale(scale: f32) -> String {
+    let s = format!("{scale:.3}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s.is_empty() {
+        "1".to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Parse plain `hyprctl monitors` output into full monitor geometry records (including `(x, y)`).
+pub fn parse_hyprctl_monitors_full(text: &str) -> Vec<HyprMonitorInfo> {
+    let mut result = Vec::new();
     for block in text.split("Monitor ") {
         let block = block.trim();
         if block.is_empty() {
             continue;
         }
-        // Skip headless / gliff virtual monitors
-        if block.contains("backend: headless") || block.starts_with("gliff-") {
+        let header = block.lines().next().unwrap_or("");
+        let name = header.split_whitespace().next().unwrap_or("").trim();
+        if name.is_empty() {
             continue;
         }
+        let headless = block.contains("backend: headless") || name.starts_with("gliff-");
+
         let mut width: Option<u32> = None;
         let mut height: Option<u32> = None;
+        let mut pos_x: i32 = 0;
+        let mut pos_y: i32 = 0;
         let mut scale: f32 = 1.0;
         let mut transform: u32 = 0;
         let mut focused = false;
@@ -411,11 +539,23 @@ pub fn parse_hyprctl_monitors(text: &str) -> Option<HostMonitorMode> {
         for line in block.lines().skip(1) {
             let trimmed = line.trim();
             if width.is_none() {
-                if let Some(res_part) = trimmed.split('@').next() {
-                    if let Some((w_str, h_str)) = res_part.split_once('x') {
-                        if let (Ok(w), Ok(h)) = (w_str.trim().parse::<u32>(), h_str.trim().parse::<u32>()) {
+                if let Some((mode_part, rest)) = trimmed.split_once('@') {
+                    if let Some((w_str, h_str)) = mode_part.split_once('x') {
+                        if let (Ok(w), Ok(h)) =
+                            (w_str.trim().parse::<u32>(), h_str.trim().parse::<u32>())
+                        {
                             width = Some(w);
                             height = Some(h);
+                            if let Some((_, at_part)) = rest.split_once(" at ") {
+                                let coord = at_part.split_whitespace().next().unwrap_or("");
+                                if let Some((x_s, y_s)) = coord.split_once('x') {
+                                    if let (Ok(x), Ok(y)) = (x_s.parse::<i32>(), y_s.parse::<i32>())
+                                    {
+                                        pos_x = x;
+                                        pos_y = y;
+                                    }
+                                }
+                            }
                             continue;
                         }
                     }
@@ -436,20 +576,77 @@ pub fn parse_hyprctl_monitors(text: &str) -> Option<HostMonitorMode> {
 
         if let (Some(w), Some(h)) = (width, height) {
             let (eff_w, eff_h) = if transform & 1 != 0 { (h, w) } else { (w, h) };
-            let mode = HostMonitorMode {
+            result.push(HyprMonitorInfo {
+                name: name.to_string(),
                 width: eff_w & !1,
                 height: eff_h & !1,
+                x: pos_x,
+                y: pos_y,
                 scale,
-            };
-            if focused {
-                return Some(mode);
-            }
-            if best.is_none() {
-                best = Some((false, mode));
-            }
+                focused,
+                headless,
+            });
         }
     }
-    best.map(|(_, m)| m)
+    result
+}
+
+/// Compute exact Hyprland `(x, y)` logical coordinates so `target_output` sits flush to the left
+/// or right of `anchor_output` (falling back to the primary physical monitor) with aligned
+/// vertical centers.
+pub fn compute_aligned_monitor_pos(
+    monitors: &[HyprMonitorInfo],
+    anchor_output: Option<&str>,
+    target_output: &str,
+    side: MonitorSide,
+    wing_width: u32,
+    wing_height: u32,
+    wing_scale: f32,
+) -> Option<(i32, i32)> {
+    let anchor = anchor_output
+        .filter(|name| !name.is_empty() && *name != target_output)
+        .and_then(|name| monitors.iter().find(|m| m.name == name))
+        .or_else(|| {
+            monitors
+                .iter()
+                .find(|m| !m.headless && m.name != target_output && m.focused)
+        })
+        .or_else(|| {
+            monitors
+                .iter()
+                .find(|m| !m.headless && m.name != target_output)
+        })
+        .or_else(|| monitors.iter().find(|m| m.name != target_output))?;
+
+    let anchor_scale = anchor.scale.clamp(0.5, 4.0);
+    let anchor_lw = (anchor.width as f32 / anchor_scale).round() as i32;
+    let anchor_lh = (anchor.height as f32 / anchor_scale).round() as i32;
+
+    let eff_wing_scale = wing_scale.clamp(0.5, 4.0);
+    let wing_lw = (wing_width as f32 / eff_wing_scale).round() as i32;
+    let wing_lh = (wing_height as f32 / eff_wing_scale).round() as i32;
+
+    let target_x = match side {
+        MonitorSide::Left => anchor.x - wing_lw,
+        MonitorSide::Right => anchor.x + anchor_lw,
+    };
+    let target_y = anchor.y + (anchor_lh - wing_lh) / 2;
+    Some((target_x, target_y))
+}
+
+/// Parse plain `hyprctl monitors` output and return the first non-headless monitor's
+/// `(width, height, scale)`, respecting focused monitor if present.
+pub fn parse_hyprctl_monitors(text: &str) -> Option<HostMonitorMode> {
+    let monitors = parse_hyprctl_monitors_full(text);
+    let chosen = monitors
+        .iter()
+        .find(|m| !m.headless && m.focused)
+        .or_else(|| monitors.iter().find(|m| !m.headless))?;
+    Some(HostMonitorMode {
+        width: chosen.width,
+        height: chosen.height,
+        scale: chosen.scale,
+    })
 }
 
 #[cfg(test)]
@@ -481,5 +678,81 @@ Monitor eDP-1 (ID 0):
                 scale: 2.0,
             })
         );
+    }
+
+    #[test]
+    fn computes_flush_left_and_right_hyprland_positions_matching_anchor_y() {
+        let sample = "\
+Monitor eDP-1 (ID 0):
+\t3072x1920@165.00101 at 192x720
+\tscale: 2
+\ttransform: 0
+\tfocused: yes
+\t\tbackend: drm
+
+Monitor gliff-1 (ID 1):
+\t3072x1920@60.00000 at 1728x0
+\tscale: 2
+\ttransform: 0
+\tfocused: no
+\t\tbackend: headless
+";
+        let monitors = parse_hyprctl_monitors_full(sample);
+        assert_eq!(monitors[0].x, 192);
+        assert_eq!(monitors[0].y, 720);
+
+        // Same-size 3072x1920 @ 2x (1536x960 logical) flush left/right at y = 720
+        assert_eq!(
+            compute_aligned_monitor_pos(
+                &monitors,
+                Some("eDP-1"),
+                "gliff-1",
+                MonitorSide::Left,
+                3072,
+                1920,
+                2.0,
+            ),
+            Some((-1344, 720))
+        );
+        assert_eq!(
+            compute_aligned_monitor_pos(
+                &monitors,
+                Some("eDP-1"),
+                "gliff-1",
+                MonitorSide::Right,
+                3072,
+                1920,
+                2.0,
+            ),
+            Some((1728, 720))
+        );
+
+        // 4K Ultrawide 3840x1600 @ 2x (1920x800 logical) centered vertically beside eDP-1 (960h)
+        assert_eq!(
+            compute_aligned_monitor_pos(
+                &monitors,
+                Some("eDP-1"),
+                "gliff-1",
+                MonitorSide::Left,
+                3840,
+                1600,
+                2.0,
+            ),
+            Some((-1728, 800))
+        );
+        assert_eq!(
+            compute_aligned_monitor_pos(
+                &monitors,
+                Some("eDP-1"),
+                "gliff-1",
+                MonitorSide::Right,
+                3840,
+                1600,
+                2.0,
+            ),
+            Some((1728, 800))
+        );
+        assert_eq!(format_hypr_scale(2.0), "2");
+        assert_eq!(format_hypr_scale(1.5), "1.5");
     }
 }

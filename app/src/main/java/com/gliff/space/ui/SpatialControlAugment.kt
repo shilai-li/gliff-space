@@ -16,7 +16,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gliff.space.core.ConnectionState
+import com.gliff.space.core.WindowSide
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.foundation.geometry.DpOffset3D
 import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
@@ -60,6 +64,8 @@ data class ControlBarUiState(
     val audioEnabled: Boolean = false,
     val captureLabel: String = "Capture",
     val pointerCaptured: Boolean = false,
+    val leftWingOpen: Boolean = false,
+    val rightWingOpen: Boolean = false,
     val collapsed: Boolean = false
 )
 
@@ -105,7 +111,7 @@ fun SpatialControlAugment(
     onCaptureClick: () -> Unit,
     onConfigClick: () -> Unit,
     onAddHostClick: () -> Unit,
-    onNewWindowClick: () -> Unit,
+    onNewWindowSide: (WindowSide) -> Unit,
     onToggleCollapse: () -> Unit
 ) {
     Augment(
@@ -134,7 +140,7 @@ fun SpatialControlAugment(
                     onCaptureClick = onCaptureClick,
                     onConfigClick = onConfigClick,
                     onAddHostClick = onAddHostClick,
-                    onNewWindowClick = onNewWindowClick,
+                    onNewWindowSide = onNewWindowSide,
                     onCollapse = onToggleCollapse
                 )
             }
@@ -225,9 +231,11 @@ private fun ExpandedBar(
     onCaptureClick: () -> Unit,
     onConfigClick: () -> Unit,
     onAddHostClick: () -> Unit,
-    onNewWindowClick: () -> Unit,
+    onNewWindowSide: (WindowSide) -> Unit,
     onCollapse: () -> Unit
 ) {
+    var pickingWindowSide by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .horizontalScroll(rememberScrollState())
@@ -311,11 +319,35 @@ private fun ExpandedBar(
             active = false,
             onClick = onAddHostClick
         )
-        EyeHoverPill(
-            label = "New Window",
-            active = false,
-            onClick = onNewWindowClick
-        )
+        if (pickingWindowSide) {
+            EyeHoverPill(
+                label = if (state.leftWingOpen) "← Left (Focus)" else "← Left",
+                active = !state.leftWingOpen,
+                onClick = {
+                    pickingWindowSide = false
+                    onNewWindowSide(WindowSide.LEFT)
+                }
+            )
+            EyeHoverPill(
+                label = if (state.rightWingOpen) "Right → (Focus)" else "Right →",
+                active = !state.rightWingOpen,
+                onClick = {
+                    pickingWindowSide = false
+                    onNewWindowSide(WindowSide.RIGHT)
+                }
+            )
+            EyeHoverPill(
+                label = "×",
+                active = false,
+                onClick = { pickingWindowSide = false }
+            )
+        } else {
+            EyeHoverPill(
+                label = "New Window",
+                active = false,
+                onClick = { pickingWindowSide = true }
+            )
+        }
 
         if (state.isConnected) {
             EyeHoverPill(

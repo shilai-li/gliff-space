@@ -27,9 +27,11 @@ import com.gliff.space.core.ReconnectPolicy
 import com.gliff.space.core.ResolutionMode
 import com.gliff.space.core.SessionTab
 import com.gliff.space.core.SessionTabListener
+import com.gliff.space.core.SpatialWindowSlotPlanner
 import com.gliff.space.core.StreamGeometry
 import com.gliff.space.core.TransportType
 import com.gliff.space.core.WindowLaunchPlanner
+import com.gliff.space.core.WindowSide
 import com.gliff.space.databinding.ActivityMainBinding
 import com.gliff.space.input.ClipboardBridge
 import com.gliff.space.input.GliffKeyCaptureBridge
@@ -43,6 +45,7 @@ import com.gliff.space.video.DesktopSurfaceView
 import com.gliff.space.video.H264SurfaceDecoder
 import com.gliff.space.video.SpatialWindowSizing
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.pico.spatial.ui.platform.containers.openWindowContainer
 import com.pico.spatial.ui.platform.resize.SpatialContainerUtils
 import com.pico.spatial.ui.platform.stub.SpatialLaunchActivity
 import java.nio.ByteBuffer
@@ -54,6 +57,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         const val EXTRA_TCP_CONNECT = "com.gliff.space.EXTRA_TCP_CONNECT"
         const val EXTRA_RESOLUTION = "com.gliff.space.EXTRA_RESOLUTION"
         const val EXTRA_FORCE_HEADLESS = "com.gliff.space.EXTRA_FORCE_HEADLESS"
+        const val EXTRA_WINDOW_SIDE = "com.gliff.space.EXTRA_WINDOW_SIDE"
+        const val EXTRA_ANCHOR_OUTPUT = "com.gliff.space.EXTRA_ANCHOR_OUTPUT"
+        private const val PICO_EXTRA_DATA_BUNDLE = "pico_os_extra_data_bundle"
         private const val HINT_DURATION_MS = 3200L
     }
 
@@ -82,6 +88,11 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private var lastAppliedWindowPx: Pair<Int, Int>? = null
     private var pendingKeyCallback: ((String) -> Unit)? = null
     private var hintHideRunnable: Runnable? = null
+    private var assignedWingSide: WindowSide? = null
+    private var assignedAnchorOutput: String = ""
+    private val wingSlotListener: () -> Unit = {
+        mainHandler.post { refreshUi() }
+    }
 
     private val keyCaptureTarget = object : GliffKeyCaptureBridge.Target {
         override fun onCapturedKeyEvent(
@@ -205,7 +216,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                     activeTab?.let { openProfileEditor(it.profile) }
                 },
                 onAddHostClick = { openProfileEditor(null) },
-                onNewWindowClick = { spawnSpatialWindow(activeTab) },
+                onNewWindowSide = { side -> spawnSpatialWindow(activeTab, side) },
                 onToggleCollapse = { setBarCollapsed(!barCollapsed) }
             )
         }
@@ -220,10 +231,17 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         })
 
         // If launched via "New Window" targeting a specific profile, or dev TCP extra, open it directly.
-        val launchProfileId = intent.getStringExtra(EXTRA_PROFILE_ID)
-        val tcpConnect = intent.getStringExtra(EXTRA_TCP_CONNECT)
-        val forceHeadless = intent.getBooleanExtra(EXTRA_FORCE_HEADLESS, false)
-        val extraRes = WindowLaunchPlanner.parseResolutionSpec(intent.getStringExtra(EXTRA_RESOLUTION))
+        // PICO openWindowContainer(id, tag, bundle) passes our bundle under "pico_os_extra_data_bundle".
+        val launchBundle = intent.getBundleExtra(PICO_EXTRA_DATA_BUNDLE) ?: intent.extras
+        assignedWingSide = WindowSide.fromNameOrNull(launchBundle?.getString(EXTRA_WINDOW_SIDE))
+        assignedAnchorOutput = launchBundle?.getString(EXTRA_ANCHOR_OUTPUT).orEmpty()
+        assignedWingSide?.let { SpatialWindowSlotPlanner.markOpen(it) }
+        SpatialWindowSlotPlanner.addListener(wingSlotListener)
+
+        val launchProfileId = launchBundle?.getString(EXTRA_PROFILE_ID)
+        val tcpConnect = launchBundle?.getString(EXTRA_TCP_CONNECT)
+        val forceHeadless = launchBundle?.getBoolean(EXTRA_FORCE_HEADLESS, false) ?: false
+        val extraRes = WindowLaunchPlanner.parseResolutionSpec(launchBundle?.getString(EXTRA_RESOLUTION))
         if (!launchProfileId.isNullOrEmpty()) {
             profileStore.loadAll().find { it.id == launchProfileId }?.let { stored ->
                 val (profile, hasOverrides) = WindowLaunchPlanner.applyLaunchOverrides(
@@ -315,6 +333,8 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     override fun onDestroy() {
         super.onDestroy()
+        SpatialWindowSlotPlanner.removeListener(wingSlotListener)
+        assignedWingSide?.let { SpatialWindowSlotPlanner.markClosed(it) }
         GliffKeyCaptureBridge.setActiveTarget(null)
         GliffKeyCaptureBridge.setServiceStateListener(null)
         hintHideRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -365,7 +385,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     // --- Multi-window spatial launch ---
 
-    private fun spawnSpatialWindow(sourceTab: SessionTab?) {
+    private fun spawnSpatialWindow(sourceTab: SessionTab?, side: WindowSide) {
         val profile = sourceTab?.profile
         val isSaved = profile != null && profileStore.loadAll().any { it.id == profile.id }
         val plan = WindowLaunchPlanner.planNewWindow(
@@ -375,14 +395,56 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             isSavedProfile = isSaved,
             sourceGeometry = sourceTab?.geometry
         )
-        val intent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
-            plan.profileId?.let { putExtra(EXTRA_PROFILE_ID, it) }
-            plan.tcpEndpoint?.let { putExtra(EXTRA_TCP_CONNECT, it) }
-            if (plan.forceHeadless) putExtra(EXTRA_FORCE_HEADLESS, true)
-            plan.resolutionSpec?.let { putExtra(EXTRA_RESOLUTION, it) }
+        val parsedRes = WindowLaunchPlanner.parseResolutionSpec(plan.resolutionSpec)
+        val (targetWidthDp, targetHeightDp) = if (parsedRes != null) {
+            SpatialWindowSizing.resolveDp(
+                viewWidth = parsedRes.first,
+                viewHeight = parsedRes.second,
+                scaleMilli = (parsedRes.third * 1000f).toInt()
+            )
+        } else {
+            SpatialWindowSizing.resolveDp(
+                viewWidth = HostProfile.DEFAULT_COMPUTER_WIDTH,
+                viewHeight = HostProfile.DEFAULT_COMPUTER_HEIGHT,
+                scaleMilli = (HostProfile.DEFAULT_COMPUTER_SCALE * 1000f).toInt()
+            )
         }
-        startActivity(intent)
+
+        val bundle = Bundle().apply {
+            plan.profileId?.let { putString(EXTRA_PROFILE_ID, it) }
+            plan.tcpEndpoint?.let { putString(EXTRA_TCP_CONNECT, it) }
+            if (plan.forceHeadless) putBoolean(EXTRA_FORCE_HEADLESS, true)
+            plan.resolutionSpec?.let { putString(EXTRA_RESOLUTION, it) }
+            putString(EXTRA_WINDOW_SIDE, side.name)
+            sourceTab?.outputName?.takeIf { it.isNotBlank() }?.let {
+                putString(EXTRA_ANCHOR_OUTPUT, it)
+            }
+        }
+
+        SpatialWindowSlotPlanner.setRequestedSize(
+            side = side,
+            widthDp = targetWidthDp,
+            heightDp = targetHeightDp
+        )
+
+        val opened = runCatching {
+            openWindowContainer(
+                id = side.containerId,
+                tag = side.containerTag,
+                bundle = bundle
+            )
+            true
+        }.onFailure { err ->
+            android.util.Log.w("GliffWindow", "openWindowContainer(${side.containerId}) failed; falling back to Intent", err)
+        }.getOrDefault(false)
+
+        if (!opened) {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                putExtras(bundle)
+            }
+            startActivity(intent)
+        }
     }
 
     // --- Profile & Tab Management ---
@@ -448,7 +510,13 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             surfaceHeight = surfH,
             surfaceScale = binding.desktopSurface.currentDisplayScale()
         )
-        tab.connect(initW, initH, initScale)
+        tab.connect(
+            initWidth = initW,
+            initHeight = initH,
+            initScale = initScale,
+            monitorSide = assignedWingSide?.name.orEmpty(),
+            anchorOutput = assignedAnchorOutput
+        )
         refreshUi()
     }
 
@@ -891,6 +959,8 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             audioEnabled = audioEnabled,
             captureLabel = captureLabel,
             pointerCaptured = pointerCaptured,
+            leftWingOpen = SpatialWindowSlotPlanner.isOpen(WindowSide.LEFT),
+            rightWingOpen = SpatialWindowSlotPlanner.isOpen(WindowSide.RIGHT),
             collapsed = barCollapsed
         )
 

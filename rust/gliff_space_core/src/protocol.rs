@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc::{unbounded_channel, Sender, UnboundedReceiver, UnboundedSender};
 
 use crate::clipboard::TextClipboardEngine;
-use crate::transport::{self, SshAudioSpawner, TransportConfig};
+use crate::transport::{self, MonitorPlacement, SshAudioSpawner, TransportConfig};
 
 const MAX_DECODE_SIDE: u32 = 4096;
 const MAX_CURSOR_SIDE: u32 = 1024;
@@ -39,6 +39,9 @@ pub struct SessionConfig {
     /// Android JNI sets this to false and sends `SessionCommand::FrameAck` right after
     /// submitting the frame to `MediaCodec` so the server paces to actual decode throughput.
     pub auto_ack_frames: bool,
+    /// Optional Hyprland side alignment (Left/Right relative to anchor monitor) applied over SSH
+    /// once a headless virtual output (`gliff-*`) reports its `StreamConfig`.
+    pub monitor_placement: Option<MonitorPlacement>,
 }
 
 /// Commands pushed from Kotlin/UI into the running Rust session.
@@ -334,7 +337,7 @@ where
                     headless,
                     "gliff session connected"
                 );
-                break (view_width, view_height);
+                break (view_width, view_height, scale_milli, fps_cap);
             }
             ServerMsg::Error { code, message, .. } => {
                 return Err(server_error(code, message));
@@ -360,9 +363,12 @@ where
 
     // If the client requested an explicit size differing from the server's initial
     // stream, send Resize right away (in mirror mode with 0x0, keep the host's native output).
+    let (init_view_w, init_view_h, init_scale_milli, init_fps_cap) = initial_stream;
     let init_w = cfg.initial_width & !1;
     let init_h = cfg.initial_height & !1;
-    if init_w >= 64 && init_h >= 64 && (init_w, init_h) != initial_stream {
+    let will_initial_resize =
+        init_w >= 64 && init_h >= 64 && (init_w, init_h) != (init_view_w, init_view_h);
+    if will_initial_resize {
         let _ = out_tx.send((
             ClientMsg::Resize {
                 width: init_w,
@@ -371,6 +377,24 @@ where
             },
             Bytes::new(),
         ));
+    } else if headless {
+        if let (Some(placement), Some(spawner)) =
+            (cfg.monitor_placement.clone(), audio_spawner.clone())
+        {
+            let out_name = output_name.clone();
+            tokio::spawn(async move {
+                spawner
+                    .align_hyprland_monitor(
+                        &out_name,
+                        &placement,
+                        init_view_w,
+                        init_view_h,
+                        init_scale_milli,
+                        init_fps_cap,
+                    )
+                    .await;
+            });
+        }
     }
 
     let mut clipboard = TextClipboardEngine::default();
@@ -443,6 +467,25 @@ where
                             fps_cap,
                             extradata,
                         });
+                        if headless {
+                            if let (Some(placement), Some(spawner)) =
+                                (cfg.monitor_placement.clone(), audio_spawner.clone())
+                            {
+                                let out_name = output_name.clone();
+                                tokio::spawn(async move {
+                                    spawner
+                                        .align_hyprland_monitor(
+                                            &out_name,
+                                            &placement,
+                                            view_width,
+                                            view_height,
+                                            scale_milli,
+                                            fps_cap,
+                                        )
+                                        .await;
+                                });
+                            }
+                        }
                     }
                     ServerMsg::CursorShape {
                         id,
@@ -753,6 +796,7 @@ mod tests {
             max_width: 3840,
             max_height: 2160,
             auto_ack_frames: true,
+            monitor_placement: None,
         };
 
         let server = tokio::spawn(async move {

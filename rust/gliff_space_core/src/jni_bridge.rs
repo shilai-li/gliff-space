@@ -10,7 +10,7 @@ use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, JNI_VERSION_1_6};
 use jni::{JNIEnv, JavaVM};
 
 use crate::protocol::{SessionCommand, SessionConfig, SessionEvent};
-use crate::transport::TransportConfig;
+use crate::transport::{MonitorPlacement, MonitorSide, TransportConfig};
 use crate::{spawn_session_with_audio, SessionHandle};
 
 static INIT_LOGGER: Once = Once::new();
@@ -370,6 +370,7 @@ pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeStartTcpSess
         max_width: max_width.max(64) as u32,
         max_height: max_height.max(64) as u32,
         auto_ack_frames: false,
+        monitor_placement: None,
     };
     start_with_config(&mut env, cfg, callback)
 }
@@ -392,8 +393,16 @@ pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeStartSshSess
     init_scale: jfloat,
     max_width: jint,
     max_height: jint,
+    monitor_side: JString,
+    anchor_output: JString,
     callback: JObject,
 ) -> jlong {
+    let side_raw = get_string(&mut env, monitor_side);
+    let anchor_opt = get_opt_string(&mut env, anchor_output);
+    let monitor_placement = MonitorSide::parse(&side_raw).map(|side| MonitorPlacement {
+        side,
+        anchor_output: anchor_opt,
+    });
     let cfg = SessionConfig {
         transport: TransportConfig::Ssh {
             host: get_string(&mut env, host),
@@ -411,6 +420,7 @@ pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeStartSshSess
         max_width: max_width.max(64) as u32,
         max_height: max_height.max(64) as u32,
         auto_ack_frames: false,
+        monitor_placement,
     };
     start_with_config(&mut env, cfg, callback)
 }

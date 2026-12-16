@@ -113,7 +113,13 @@ class SessionTab(
     private val handleLock = Any()
     private var nativeHandle: Long = 0L
 
-    fun connect(initWidth: Int, initHeight: Int, initScale: Float) {
+    fun connect(
+        initWidth: Int,
+        initHeight: Int,
+        initScale: Float,
+        monitorSide: String = "",
+        anchorOutput: String = ""
+    ) {
         disconnect(userInitiated = false)
         userInitiatedDisconnect = false
         lastErrorFatal = false
@@ -251,6 +257,8 @@ class SessionTab(
                 initScale = initScale,
                 maxWidth = 3840,
                 maxHeight = 2160,
+                monitorSide = monitorSide,
+                anchorOutput = anchorOutput,
                 callback = callback
             )
         }

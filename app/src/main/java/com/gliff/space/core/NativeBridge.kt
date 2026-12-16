@@ -67,6 +67,8 @@ object NativeBridge {
         initScale: Float,
         maxWidth: Int,
         maxHeight: Int,
+        monitorSide: String,
+        anchorOutput: String,
         callback: SessionCallback
     ): Long
 
