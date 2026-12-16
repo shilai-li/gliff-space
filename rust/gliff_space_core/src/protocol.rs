@@ -399,6 +399,15 @@ where
 
     let mut clipboard = TextClipboardEngine::default();
     let mut audio_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut software_cursor_guard = if !headless {
+        if let Some(spawner) = audio_spawner.as_ref() {
+            spawner.enable_software_cursor_for_mirror().await
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut frames_since = 0u32;
     let mut bytes_since = 0u64;
     let mut last_stats = Instant::now();
@@ -518,12 +527,17 @@ where
                         shape_id,
                         visible,
                     } => {
-                        let _ = event_tx.send(SessionEvent::CursorPos {
-                            x,
-                            y,
-                            shape_id,
-                            visible,
-                        });
+                        // When Hyprland is compositing the real native cursor directly into the
+                        // Mirror video frames, suppress synthetic CursorOverlayView updates so we
+                        // never draw a duplicate fallback arrow on top.
+                        if software_cursor_guard.is_none() {
+                            let _ = event_tx.send(SessionEvent::CursorPos {
+                                x,
+                                y,
+                                shape_id,
+                                visible,
+                            });
+                        }
                     }
                     ServerMsg::Ping { t } => {
                         let _ = out_tx.send((ClientMsg::Pong { t }, Bytes::new()));
@@ -620,6 +634,9 @@ where
                         if let Some(task) = audio_task.take() {
                             task.abort();
                         }
+                        if let Some(guard) = software_cursor_guard.take() {
+                            guard.close().await;
+                        }
                         let _ = out_tx.send((ClientMsg::Bye, Bytes::new()));
                         drop(out_tx);
                         let _ = tokio::time::timeout(
@@ -653,6 +670,9 @@ where
 
     if let Some(task) = audio_task.take() {
         task.abort();
+    }
+    if let Some(guard) = software_cursor_guard.take() {
+        guard.close().await;
     }
     Ok(())
 }

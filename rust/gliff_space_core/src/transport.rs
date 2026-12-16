@@ -77,7 +77,24 @@ pub struct HostMonitorMode {
     pub scale: f32,
 }
 
-/// Handle for opening on-demand desktop audio capture channels on an active SSH session.
+/// Keeps Hyprland's software-composited cursor active (`cursor:no_hardware_cursors = 1`) for the
+/// lifetime of a Mirror SSH session so `eDP-1` bakes the authentic native cursor theme directly
+/// into the captured H.264 video stream. Closing the SSH channel (gracefully or on disconnect)
+/// triggers the remote shell `trap` to restore the original setting.
+pub struct SoftwareCursorGuard {
+    stream: Box<dyn AsyncWrite + Unpin + Send>,
+}
+
+impl SoftwareCursorGuard {
+    pub async fn close(mut self) {
+        use tokio::io::AsyncWriteExt;
+        let _ = tokio::time::timeout(Duration::from_millis(200), self.stream.shutdown()).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+}
+
+/// Handle for opening auxiliary channels (audio capture, Hyprland monitor alignment, and
+/// Mirror-mode software cursor guards) on an active SSH session.
 #[derive(Clone)]
 pub struct SshAudioSpawner {
     session: Arc<Handle<SshClientHandler>>,
@@ -219,6 +236,58 @@ impl SshAudioSpawner {
             "aligning Hyprland headless monitor to match PICO wing placement"
         );
         let _ = run_hyprctl_over_ssh(&self.session, &cmd).await;
+    }
+
+    /// Enable Hyprland software-composited cursors (`cursor:no_hardware_cursors = 1`) for Mirror
+    /// mode so the native Hyprland cursor theme is baked directly into `eDP-1`'s captured H.264
+    /// stream, and restore the previous value automatically when the returned guard closes.
+    pub async fn enable_software_cursor_for_mirror(&self) -> Option<SoftwareCursorGuard> {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        const CMD: &str = "sh -c '\
+            if [ -z \"$HYPRLAND_INSTANCE_SIGNATURE\" ]; then \
+                d=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr\"; \
+                for p in $(ls -1t \"$d\" 2>/dev/null); do \
+                    if [ -S \"$d/$p/.socket.sock\" ]; then \
+                        export HYPRLAND_INSTANCE_SIGNATURE=\"$p\"; break; \
+                    fi; \
+                done; \
+            fi; \
+            PREV=$(hyprctl getoption cursor:no_hardware_cursors 2>/dev/null | awk \"/^int:/{print \\$2; exit}\"); \
+            PREV=\"${PREV:-2}\"; \
+            set_val() { \
+                R=$(hyprctl eval \"hl.config({ cursor = { no_hardware_cursors = $1 } })\" 2>/dev/null); \
+                case \"$R\" in ok*) return 0 ;; *) hyprctl keyword cursor:no_hardware_cursors \"$1\" >/dev/null 2>&1 ;; esac; \
+            }; \
+            cleanup() { set_val \"$PREV\"; }; \
+            trap cleanup EXIT INT TERM HUP; \
+            if set_val 1; then echo \"OK\"; cat >/dev/null; fi'";
+
+        let channel = tokio::time::timeout(Duration::from_secs(2), self.session.channel_open_session())
+            .await
+            .ok()?
+            .ok()?;
+        tokio::time::timeout(Duration::from_secs(2), channel.exec(true, CMD))
+            .await
+            .ok()?
+            .ok()?;
+
+        let (rd, wr) = tokio::io::split(channel.into_stream());
+        let mut line = String::new();
+        let mut reader = BufReader::new(rd);
+        let read_ok = tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .is_some();
+        if read_ok && line.trim() == "OK" {
+            tracing::info!("enabled Hyprland software-composited cursor for Mirror session");
+            Some(SoftwareCursorGuard {
+                stream: Box::new(wr),
+            })
+        } else {
+            None
+        }
     }
 }
 
