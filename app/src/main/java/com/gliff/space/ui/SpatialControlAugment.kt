@@ -5,12 +5,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,12 +30,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gliff.space.core.ConnectionState
 import com.gliff.space.core.WindowSide
+import com.gliff.space.input.EvdevKeyMap
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.foundation.geometry.DpOffset3D
 import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
@@ -62,6 +66,9 @@ data class ControlBarUiState(
     val reconnectingBanner: String = "",
     val isConnected: Boolean = false,
     val resolutionLabel: String = "Res",
+    val keyboardLabel: String = "KB",
+    val softKeyboardVisible: Boolean = false,
+    val activeModifiers: Set<Int> = emptySet(),
     val keysLabel: String = "Super",
     val keysActive: Boolean = false,
     val showAudio: Boolean = false,
@@ -110,9 +117,14 @@ private val DotIdle = Color(0xFF64748B)
 fun SpatialControlAugment(
     state: ControlBarUiState,
     statsSummaryState: State<String>,
+    composingTextState: State<String>,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onResolutionClick: () -> Unit,
+    onKeyboardClick: () -> Unit,
+    onCommitComposing: () -> Unit,
+    onVirtualKeyTap: (Int) -> Unit,
+    onToggleStickyModifier: (Int) -> Unit,
     onKeysClick: () -> Unit,
     onAudioClick: () -> Unit,
     onCaptureClick: () -> Unit,
@@ -143,20 +155,40 @@ fun SpatialControlAugment(
                         onExpand = onToggleCollapse
                     )
                 } else {
-                    ExpandedBar(
-                        state = state,
-                        statsSummaryState = statsSummaryState,
-                        onSelectTab = onSelectTab,
-                        onCloseTab = onCloseTab,
-                        onResolutionClick = onResolutionClick,
-                        onKeysClick = onKeysClick,
-                        onAudioClick = onAudioClick,
-                        onCaptureClick = onCaptureClick,
-                        onConfigClick = onConfigClick,
-                        onAddHostClick = onAddHostClick,
-                        onNewWindowSide = onNewWindowSide,
-                        onCollapse = onToggleCollapse
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (state.isConnected && state.softKeyboardVisible) {
+                            ComposingPreviewRow(
+                                composingTextState = composingTextState,
+                                onCommit = onCommitComposing
+                            )
+                            ModifierStripRow(
+                                activeModifiers = state.activeModifiers,
+                                onTapKey = onVirtualKeyTap,
+                                onToggleModifier = onToggleStickyModifier
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(360.dp)
+                                    .height(1.dp)
+                                    .background(DividerColor)
+                            )
+                        }
+                        ExpandedBar(
+                            state = state,
+                            statsSummaryState = statsSummaryState,
+                            onSelectTab = onSelectTab,
+                            onCloseTab = onCloseTab,
+                            onResolutionClick = onResolutionClick,
+                            onKeyboardClick = onKeyboardClick,
+                            onKeysClick = onKeysClick,
+                            onAudioClick = onAudioClick,
+                            onCaptureClick = onCaptureClick,
+                            onConfigClick = onConfigClick,
+                            onAddHostClick = onAddHostClick,
+                            onNewWindowSide = onNewWindowSide,
+                            onCollapse = onToggleCollapse
+                        )
+                    }
                 }
             }
         }
@@ -227,12 +259,98 @@ private fun CollapsedBar(
 }
 
 @Composable
+private fun ComposingPreviewRow(
+    composingTextState: State<String>,
+    onCommit: () -> Unit
+) {
+    val text = composingTextState.value
+    if (text.isEmpty()) return
+    Row(
+        modifier = Modifier
+            .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        BasicText(
+            text = text,
+            modifier = Modifier.widthIn(max = 460.dp),
+            style = TextStyle(
+                color = TextPrimary,
+                fontSize = 13.sp,
+                fontStyle = FontStyle.Italic,
+                fontWeight = FontWeight.Medium
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.StartEllipsis
+        )
+        EyeHoverPill(
+            label = "Send",
+            active = true,
+            onClick = onCommit
+        )
+    }
+    Box(
+        modifier = Modifier
+            .width(360.dp)
+            .height(1.dp)
+            .background(DividerColor)
+    )
+}
+
+@Composable
+private fun ModifierStripRow(
+    activeModifiers: Set<Int>,
+    onTapKey: (Int) -> Unit,
+    onToggleModifier: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .horizontalScroll(rememberScrollState())
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        EyeHoverPill(label = "Esc", active = false, onClick = { onTapKey(EvdevKeyMap.KEY_ESC) })
+        EyeHoverPill(label = "Tab", active = false, onClick = { onTapKey(EvdevKeyMap.KEY_TAB) })
+        BarDivider()
+        EyeHoverPill(
+            label = "Ctrl",
+            active = EvdevKeyMap.KEY_LEFTCTRL in activeModifiers,
+            onClick = { onToggleModifier(EvdevKeyMap.KEY_LEFTCTRL) }
+        )
+        EyeHoverPill(
+            label = "Alt",
+            active = EvdevKeyMap.KEY_LEFTALT in activeModifiers,
+            onClick = { onToggleModifier(EvdevKeyMap.KEY_LEFTALT) }
+        )
+        EyeHoverPill(
+            label = "Super",
+            active = EvdevKeyMap.KEY_LEFTMETA in activeModifiers,
+            onClick = { onToggleModifier(EvdevKeyMap.KEY_LEFTMETA) }
+        )
+        EyeHoverPill(
+            label = "Shift",
+            active = EvdevKeyMap.KEY_LEFTSHIFT in activeModifiers,
+            onClick = { onToggleModifier(EvdevKeyMap.KEY_LEFTSHIFT) }
+        )
+        BarDivider()
+        EyeHoverPill(label = "←", active = false, onClick = { onTapKey(EvdevKeyMap.KEY_LEFT) })
+        EyeHoverPill(label = "↓", active = false, onClick = { onTapKey(EvdevKeyMap.KEY_DOWN) })
+        EyeHoverPill(label = "↑", active = false, onClick = { onTapKey(EvdevKeyMap.KEY_UP) })
+        EyeHoverPill(label = "→", active = false, onClick = { onTapKey(EvdevKeyMap.KEY_RIGHT) })
+        BarDivider()
+        EyeHoverPill(label = "Del", active = false, onClick = { onTapKey(EvdevKeyMap.KEY_DELETE) })
+    }
+}
+
+@Composable
 private fun ExpandedBar(
     state: ControlBarUiState,
     statsSummaryState: State<String>,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onResolutionClick: () -> Unit,
+    onKeyboardClick: () -> Unit,
     onKeysClick: () -> Unit,
     onAudioClick: () -> Unit,
     onCaptureClick: () -> Unit,
@@ -287,6 +405,11 @@ private fun ExpandedBar(
                 label = state.resolutionLabel,
                 active = state.activePanel == ActiveBottomPanel.RESOLUTION,
                 onClick = onResolutionClick
+            )
+            EyeHoverPill(
+                label = state.keyboardLabel,
+                active = state.softKeyboardVisible,
+                onClick = onKeyboardClick
             )
             EyeHoverPill(
                 label = state.keysLabel,

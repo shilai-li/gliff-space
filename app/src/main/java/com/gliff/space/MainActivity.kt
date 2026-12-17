@@ -1,14 +1,17 @@
 package com.gliff.space
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.View
+import android.view.WindowInsets
 import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +33,7 @@ import com.gliff.space.core.WindowLaunchPlanner
 import com.gliff.space.core.WindowSide
 import com.gliff.space.databinding.ActivityMainBinding
 import com.gliff.space.input.ClipboardBridge
+import com.gliff.space.input.EvdevKeyMap
 import com.gliff.space.input.GliffKeyCaptureBridge
 import com.gliff.space.input.InputMapper
 import com.gliff.space.input.InputSink
@@ -66,6 +70,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         const val EXTRA_ANCHOR_OUTPUT = "com.gliff.space.EXTRA_ANCHOR_OUTPUT"
         private const val PICO_EXTRA_DATA_BUNDLE = "pico_os_extra_data_bundle"
         private const val HINT_DURATION_MS = 3200L
+        private const val UNICODE_PASTE_DELAY_MS = 60L
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -86,6 +91,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private val reconnectLabels = HashMap<String, String>()
     private val controlBarState = mutableStateOf(ControlBarUiState())
     private val statsSummaryState = mutableStateOf("")
+    private val composingTextState = mutableStateOf("")
     private val launchScreenState = mutableStateOf(LaunchScreenUiState())
     private val activeBottomPanel = mutableStateOf(ActiveBottomPanel.NONE)
     private val resolutionSheetState = mutableStateOf(ResolutionSheetUiState())
@@ -98,6 +104,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private var surfaceReady = false
     private var barCollapsed = false
     private var pointerCaptured = false
+    private var softKeyboardVisible = false
+    private var observedImeInsetVisible = false
+    private var pendingUnicodePasteRunnable: Runnable? = null
     private var activityResumed = false
     private var windowHasFocus = false
     private var keyCapturePaused = false
@@ -188,8 +197,35 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 activeTab?.sendPointerAxis(axis, value, discrete, stop)
             }
 
+            override fun sendUnicodeText(text: String) {
+                val tab = activeTab ?: return
+                if (tab.state != ConnectionState.CONNECTED) return
+                tab.sendClipboardText(text)
+                pendingUnicodePasteRunnable?.let { mainHandler.removeCallbacks(it) }
+                val paste = Runnable {
+                    pendingUnicodePasteRunnable = null
+                    if (activeTab === tab && tab.state == ConnectionState.CONNECTED) {
+                        tab.sendKey(EvdevKeyMap.KEY_LEFTCTRL, true)
+                        tab.sendKey(EvdevKeyMap.KEY_V, true)
+                        tab.sendKey(EvdevKeyMap.KEY_V, false)
+                        tab.sendKey(EvdevKeyMap.KEY_LEFTCTRL, false)
+                    }
+                }
+                pendingUnicodePasteRunnable = paste
+                mainHandler.postDelayed(paste, UNICODE_PASTE_DELAY_MS)
+            }
+
+            override fun onStickyModifiersChanged(activeEvdev: Set<Int>) {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    refreshUi()
+                } else {
+                    mainHandler.post { refreshUi() }
+                }
+            }
+
             override fun onReleaseHotkey() {
                 mainHandler.post {
+                    setSoftKeyboardVisible(false)
                     keyCapturePaused = true
                     updateKeyCaptureRegistration()
                     if (binding.desktopSurface.hasPointerCapture()) {
@@ -208,6 +244,26 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
         binding.desktopSurface.listener = this
         binding.desktopSurface.inputMapper = inputMapper
+
+        binding.root.setOnApplyWindowInsetsListener { view, insets ->
+            val imeVisible = insets.isVisible(WindowInsets.Type.ime())
+            if (imeVisible) {
+                observedImeInsetVisible = true
+                if (!isEditorSheetOpen() && activeTab?.state == ConnectionState.CONNECTED && !softKeyboardVisible) {
+                    softKeyboardVisible = true
+                    refreshUi()
+                }
+            } else if (observedImeInsetVisible) {
+                observedImeInsetVisible = false
+                if (softKeyboardVisible) {
+                    softKeyboardVisible = false
+                    binding.desktopSurface.setSoftKeyboardEnabled(false)
+                    inputMapper.releaseStickyModifiers()
+                    refreshUi()
+                }
+            }
+            view.onApplyWindowInsets(insets)
+        }
 
         binding.launchComposeView.setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed
@@ -244,6 +300,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             SpatialControlAugment(
                 state = controlBarState.value,
                 statsSummaryState = statsSummaryState,
+                composingTextState = composingTextState,
                 onSelectTab = { tabId ->
                     tabs.find { it.tabId == tabId }?.let { selectTab(it) }
                 },
@@ -251,6 +308,23 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                     tabs.find { it.tabId == tabId }?.let { closeTab(it) }
                 },
                 onResolutionClick = { toggleResolutionSheet() },
+                onKeyboardClick = { handleSoftKeyboardToggle() },
+                onCommitComposing = {
+                    if (activeTab?.state == ConnectionState.CONNECTED) {
+                        binding.desktopSurface.flushComposingText()
+                    }
+                },
+                onVirtualKeyTap = { evdev ->
+                    if (activeTab?.state == ConnectionState.CONNECTED) {
+                        binding.desktopSurface.flushComposingText()
+                        inputMapper.tapEvdev(evdev)
+                    }
+                },
+                onToggleStickyModifier = { evdev ->
+                    if (activeTab?.state == ConnectionState.CONNECTED) {
+                        inputMapper.toggleStickyModifier(evdev)
+                    }
+                },
                 onKeysClick = { handleKeysToggle() },
                 onAudioClick = { handleAudioToggle() },
                 onCaptureClick = {
@@ -363,6 +437,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     override fun onPause() {
         super.onPause()
         activityResumed = false
+        setSoftKeyboardVisible(false)
         updateKeyCaptureRegistration()
         inputMapper.releaseAllHeldKeys()
         inputMapper.releaseAllButtons()
@@ -383,24 +458,30 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val isConnected = activeTab?.state == ConnectionState.CONNECTED
         val editingSheetOpen = isEditorSheetOpen()
-        if (isConnected && !keyCapturePaused && !editingSheetOpen && currentFocus !is EditText) {
-            val pressed = when (event.action) {
-                KeyEvent.ACTION_DOWN -> true
-                KeyEvent.ACTION_UP -> false
-                else -> null
+        if (isConnected && !editingSheetOpen && currentFocus !is EditText) {
+            if (event.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD && (!keyCapturePaused || softKeyboardVisible)) {
+                if (binding.desktopSurface.dispatchImeKeyEvent(event)) return true
+                return super.dispatchKeyEvent(event)
             }
-            if (pressed != null && GliffKeyCaptureBridge.shouldInterceptKeyCode(event.keyCode, event.scanCode)) {
-                if (pressed && event.repeatCount == 0) {
-                    inputMapper.syncLocks(event.isCapsLockOn, event.isNumLockOn)
+            if (!keyCapturePaused) {
+                val pressed = when (event.action) {
+                    KeyEvent.ACTION_DOWN -> true
+                    KeyEvent.ACTION_UP -> false
+                    else -> null
                 }
-                val handled = inputMapper.onKeyEvent(
-                    androidKeyCode = event.keyCode,
-                    scanCode = event.scanCode,
-                    pressed = pressed,
-                    repeatCount = event.repeatCount,
-                    shiftPressed = event.isShiftPressed
-                )
-                if (handled) return true
+                if (pressed != null && GliffKeyCaptureBridge.shouldInterceptKeyCode(event.keyCode, event.scanCode)) {
+                    if (pressed && event.repeatCount == 0) {
+                        inputMapper.syncLocks(event.isCapsLockOn, event.isNumLockOn)
+                    }
+                    val handled = inputMapper.onKeyEvent(
+                        androidKeyCode = event.keyCode,
+                        scanCode = event.scanCode,
+                        pressed = pressed,
+                        repeatCount = event.repeatCount,
+                        shiftPressed = event.isShiftPressed
+                    )
+                    if (handled) return true
+                }
             }
         }
         return super.dispatchKeyEvent(event)
@@ -426,9 +507,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         GliffKeyCaptureBridge.setActiveTarget(null)
         GliffKeyCaptureBridge.setServiceStateListener(null)
         hintHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingUnicodePasteRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingUnicodePasteRunnable = null
         mainHandler.removeCallbacks(cursorUpdateRunnable)
         cursorPostScheduled.set(false)
         pendingCursorTab = null
+        binding.desktopSurface.hideSoftKeyboard()
         reconnectRunnables.values.forEach { mainHandler.removeCallbacks(it) }
         reconnectRunnables.clear()
         reconnectAttempts.clear()
@@ -453,6 +537,42 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             enableTabAudio(tab, claim = true)
         }
         refreshUi()
+    }
+
+    private fun setSoftKeyboardVisible(visible: Boolean) {
+        if (visible) {
+            if (activeTab?.state != ConnectionState.CONNECTED) return
+            softKeyboardVisible = true
+            binding.desktopSurface.showSoftKeyboard()
+        } else {
+            softKeyboardVisible = false
+            observedImeInsetVisible = false
+            binding.desktopSurface.hideSoftKeyboard()
+            inputMapper.releaseStickyModifiers()
+        }
+    }
+
+    private fun handleSoftKeyboardToggle() {
+        if (activeTab?.state != ConnectionState.CONNECTED) return
+        if (softKeyboardVisible) {
+            setSoftKeyboardVisible(false)
+            refreshUi()
+            return
+        }
+        dismissBottomPanel()
+        barCollapsed = false
+        keyCapturePaused = false
+        updateKeyCaptureRegistration()
+        setSoftKeyboardVisible(true)
+        refreshUi()
+        val hasHardKeyboard = resources.configuration.keyboard != Configuration.KEYBOARD_NOKEYS &&
+            resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+        val showWithHard = runCatching {
+            Settings.Secure.getInt(contentResolver, "show_ime_with_hard_keyboard", 0)
+        }.getOrDefault(0)
+        if (hasHardKeyboard && showWithHard == 0) {
+            showHint(getString(R.string.keyboard_hard_kb_hint))
+        }
     }
 
     private fun handleKeysToggle() {
@@ -543,6 +663,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     private fun openProfileEditor(existing: HostProfile?) {
         barCollapsed = false
+        setSoftKeyboardVisible(false)
         if (binding.desktopSurface.hasPointerCapture()) {
             binding.desktopSurface.releasePointerCapture()
         }
@@ -762,6 +883,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         inputMapper.releaseAllButtons()
         audioPlayer.stopAndClear()
         activeTab = tab
+        if (tab == null || tab.state != ConnectionState.CONNECTED) {
+            setSoftKeyboardVisible(false)
+        }
         syncVideoActiveFlags()
         pendingCursorTab = null
         lastCursorX = Double.NaN
@@ -841,6 +965,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     override fun onPointerCaptureChanged(captured: Boolean) {
         pointerCaptured = captured
+        if (captured && softKeyboardVisible) {
+            setSoftKeyboardVisible(false)
+        }
         refreshUi()
         if (captured) {
             showHint(getString(R.string.capture_hint))
@@ -852,6 +979,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             keyCapturePaused = false
             updateKeyCaptureRegistration()
             refreshUi()
+        }
+    }
+
+    override fun onImeComposingTextChanged(text: String) {
+        if (composingTextState.value != text) {
+            composingTextState.value = text
         }
     }
 
@@ -879,6 +1012,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                     clipboardBridge.pushCurrentLocalText()
                     binding.desktopSurface.requestFocus()
                 } else if (tab.state != ConnectionState.CONNECTED) {
+                    setSoftKeyboardVisible(false)
                     disableTabAudio(tab)
                     barCollapsed = false
                 }
@@ -1140,6 +1274,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         } else {
             "Res"
         }
+        val keyboardLabel = if (softKeyboardVisible) {
+            getString(R.string.keyboard_active)
+        } else {
+            getString(R.string.keyboard_show)
+        }
+        val activeModifiers = if (isConnected) inputMapper.activeStickyModifiers() else emptySet()
         val audioEnabled = showAudio && tab?.audioEnabled == true
         val audioLabel = if (audioEnabled) {
             getString(R.string.audio_on)
@@ -1175,6 +1315,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             reconnectingBanner = reconnectBanner,
             isConnected = isConnected,
             resolutionLabel = resolutionLabel,
+            keyboardLabel = keyboardLabel,
+            softKeyboardVisible = isConnected && softKeyboardVisible,
+            activeModifiers = activeModifiers,
             keysLabel = keysLabel,
             keysActive = keysActive,
             showAudio = showAudio,

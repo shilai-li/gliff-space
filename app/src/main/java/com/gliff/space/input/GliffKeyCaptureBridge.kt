@@ -1,6 +1,7 @@
 package com.gliff.space.input
 
 import android.util.Log
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 
 /**
@@ -143,6 +144,8 @@ object GliffKeyCaptureBridge {
     }
 
     fun onAccessibilityKeyEvent(event: KeyEvent): Boolean {
+        // Leave synthetic virtual-keyboard events to the Activity's InputConnection / virtual path.
+        if (event.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD) return false
         val pressed = when (event.action) {
             KeyEvent.ACTION_DOWN -> true
             KeyEvent.ACTION_UP -> false

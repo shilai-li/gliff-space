@@ -2,6 +2,7 @@ package com.gliff.space
 
 import android.view.KeyEvent
 import android.view.MotionEvent
+import com.gliff.space.input.EvdevKeyMap
 import com.gliff.space.input.GliffKeyCaptureBridge
 import com.gliff.space.input.InputMapper
 import com.gliff.space.input.InputSink
@@ -20,6 +21,8 @@ class InputMapperTest {
         val motions = mutableListOf<Pair<Double, Double>>()
         val buttons = mutableListOf<Pair<Int, Boolean>>()
         val axes = mutableListOf<Triple<Int, Double, Int?>>()
+        val unicodeChunks = mutableListOf<String>()
+        val stickySnapshots = mutableListOf<Set<Int>>()
         var releaseCount = 0
 
         override fun sendKey(evdevCode: Int, pressed: Boolean) {
@@ -38,6 +41,14 @@ class InputMapperTest {
 
         override fun sendPointerAxis(axis: Int, value: Double, discrete: Int?, stop: Boolean) {
             axes += Triple(axis, value, discrete)
+        }
+
+        override fun sendUnicodeText(text: String) {
+            unicodeChunks += text
+        }
+
+        override fun onStickyModifiersChanged(activeEvdev: Set<Int>) {
+            stickySnapshots += activeEvdev
         }
 
         override fun onReleaseHotkey() {
@@ -198,5 +209,91 @@ class InputMapperTest {
         } finally {
             GliffKeyCaptureBridge.setActiveTarget(null)
         }
+    }
+
+    @Test
+    fun commitsAsciiTextWithShiftAndRoutesNonAsciiToUnicodeSink() {
+        val sink = RecordingSink()
+        val mapper = InputMapper(sink)
+
+        mapper.onCommitText("aA@\r\n")
+        assertEquals(
+            listOf(
+                30 to true, 30 to false, // a
+                42 to true, 30 to true, 30 to false, 42 to false, // A
+                42 to true, 3 to true, 3 to false, 42 to false, // @
+                28 to true, 28 to false // CRLF -> single Enter
+            ),
+            sink.keys
+        )
+        assertTrue(sink.unicodeChunks.isEmpty())
+
+        sink.keys.clear()
+        mapper.onCommitText("hi你好!")
+        assertEquals(listOf("你好"), sink.unicodeChunks)
+        assertEquals(
+            listOf(
+                35 to true, 35 to false, // h
+                23 to true, 23 to false, // i
+                42 to true, 2 to true, 2 to false, 42 to false // !
+            ),
+            sink.keys
+        )
+    }
+
+    @Test
+    fun stickyModifiersLatchUntilNextNonModifierKeyAndVirtualKeysWork() {
+        val sink = RecordingSink()
+        val mapper = InputMapper(sink)
+
+        // Sticky Ctrl + committed 'c' -> Ctrl down, c down, c up, Ctrl up
+        mapper.toggleStickyModifier(EvdevKeyMap.KEY_LEFTCTRL)
+        assertEquals(setOf(EvdevKeyMap.KEY_LEFTCTRL), mapper.activeStickyModifiers())
+        mapper.onCommitText("c")
+        assertTrue(mapper.activeStickyModifiers().isEmpty())
+        assertEquals(
+            listOf(
+                29 to true,
+                46 to true, 46 to false,
+                29 to false
+            ),
+            sink.keys
+        )
+
+        // Sticky Shift does not emit duplicate Shift when typing uppercase 'A'
+        sink.keys.clear()
+        mapper.toggleStickyModifier(EvdevKeyMap.KEY_LEFTSHIFT)
+        mapper.onCommitText("A")
+        assertEquals(
+            listOf(
+                42 to true,
+                30 to true, 30 to false,
+                42 to false
+            ),
+            sink.keys
+        )
+
+        // Sticky modifier toggled twice cancels cleanly
+        sink.keys.clear()
+        mapper.toggleStickyModifier(EvdevKeyMap.KEY_LEFTMETA)
+        mapper.toggleStickyModifier(EvdevKeyMap.KEY_LEFTMETA)
+        assertEquals(listOf(125 to true, 125 to false), sink.keys)
+
+        // Virtual shifted KeyEvent & delete surrounding
+        sink.keys.clear()
+        assertTrue(mapper.onVirtualKeyEvent(KeyEvent.KEYCODE_A, pressed = true, shiftPressed = true))
+        assertTrue(mapper.onVirtualKeyEvent(KeyEvent.KEYCODE_A, pressed = false, shiftPressed = true))
+        assertTrue(mapper.onVirtualKeyEvent(KeyEvent.KEYCODE_AT, pressed = true, shiftPressed = false))
+        mapper.onDeleteSurrounding(beforeLength = 2, afterLength = 1)
+        assertEquals(
+            listOf(
+                42 to true, 30 to true, 30 to false, 42 to false,
+                42 to true, 3 to true, 3 to false, 42 to false,
+                14 to true, 14 to false,
+                14 to true, 14 to false,
+                111 to true, 111 to false
+            ),
+            sink.keys
+        )
     }
 }

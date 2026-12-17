@@ -6,10 +6,27 @@ import android.view.KeyEvent
  * Maps Android `KeyEvent.KEYCODE_*` values to Linux evdev keycodes (`input-event-codes.h`),
  * which `gliff-proto` (`ClientMsg::Key`) and `hypr-input` (`zwp_virtual_keyboard_v1`) expect.
  */
+data class EvdevChord(val keycode: Int, val shift: Boolean = false)
+
 object EvdevKeyMap {
     const val KEY_ESC = 1
+    const val KEY_BACKSPACE = 14
+    const val KEY_TAB = 15
+    const val KEY_ENTER = 28
+    const val KEY_LEFTCTRL = 29
     const val KEY_LEFTSHIFT = 42
+    const val KEY_V = 47
     const val KEY_RIGHTSHIFT = 54
+    const val KEY_LEFTALT = 56
+    const val KEY_RIGHTCTRL = 97
+    const val KEY_RIGHTALT = 100
+    const val KEY_UP = 103
+    const val KEY_LEFT = 105
+    const val KEY_RIGHT = 106
+    const val KEY_DOWN = 108
+    const val KEY_DELETE = 111
+    const val KEY_LEFTMETA = 125
+    const val KEY_RIGHTMETA = 126
 
     private val MAP: Map<Int, Int> = mapOf(
         // Escape & function row
@@ -149,5 +166,87 @@ object EvdevKeyMap {
         MAP[androidKeyCode]?.let { return it }
         if (scanCode in 1..248) return scanCode
         return null
+    }
+
+    fun isModifier(evdevCode: Int): Boolean = when (evdevCode) {
+        KEY_LEFTSHIFT, KEY_RIGHTSHIFT,
+        KEY_LEFTCTRL, KEY_RIGHTCTRL,
+        KEY_LEFTALT, KEY_RIGHTALT,
+        KEY_LEFTMETA, KEY_RIGHTMETA -> true
+        else -> false
+    }
+
+    /**
+     * Android virtual keyboards occasionally emit dedicated keycodes for shifted US-QWERTY symbols
+     * (`@`, `#`, `*`, `+`) instead of `commitText`.
+     */
+    fun shiftedKeyCodeToEvdev(androidKeyCode: Int): EvdevChord? = when (androidKeyCode) {
+        KeyEvent.KEYCODE_AT -> EvdevChord(3, shift = true) // Shift+2
+        KeyEvent.KEYCODE_POUND -> EvdevChord(4, shift = true) // Shift+3
+        KeyEvent.KEYCODE_STAR -> EvdevChord(9, shift = true) // Shift+8
+        KeyEvent.KEYCODE_PLUS -> EvdevChord(13, shift = true) // Shift+=
+        else -> null
+    }
+
+    private val CHAR_MAP: Array<EvdevChord?> = arrayOfNulls<EvdevChord>(128).apply {
+        fun bind(ch: Char, keycode: Int, shift: Boolean = false) {
+            this[ch.code] = EvdevChord(keycode, shift)
+        }
+        fun bindPair(unshifted: Char, shifted: Char, keycode: Int) {
+            bind(unshifted, keycode, shift = false)
+            bind(shifted, keycode, shift = true)
+        }
+
+        // Control & whitespace
+        bind('\b', KEY_BACKSPACE)
+        bind('\t', KEY_TAB)
+        bind('\n', KEY_ENTER)
+        bind('\r', KEY_ENTER)
+        bind(' ', 57)
+
+        // Number row (US-QWERTY)
+        bindPair('`', '~', 41)
+        val digits = "1234567890"
+        val shiftedDigits = "!@#$%^&*()"
+        for (i in digits.indices) {
+            bindPair(digits[i], shiftedDigits[i], 2 + i)
+        }
+        bindPair('-', '_', 12)
+        bindPair('=', '+', 13)
+
+        // Top alpha row
+        val rowQ = "qwertyuiop"
+        for (i in rowQ.indices) {
+            bindPair(rowQ[i], rowQ[i].uppercaseChar(), 16 + i)
+        }
+        bindPair('[', '{', 26)
+        bindPair(']', '}', 27)
+        bindPair('\\', '|', 43)
+
+        // Home row
+        val rowA = "asdfghjkl"
+        for (i in rowA.indices) {
+            bindPair(rowA[i], rowA[i].uppercaseChar(), 30 + i)
+        }
+        bindPair(';', ':', 39)
+        bindPair('\'', '"', 40)
+
+        // Bottom alpha row
+        val rowZ = "zxcvbnm"
+        for (i in rowZ.indices) {
+            bindPair(rowZ[i], rowZ[i].uppercaseChar(), 44 + i)
+        }
+        bindPair(',', '<', 51)
+        bindPair('.', '>', 52)
+        bindPair('/', '?', 53)
+    }
+
+    /**
+     * Map an ASCII character (US-QWERTY) to its Linux evdev keycode and Shift state, or `null` for
+     * non-ASCII characters (which require clipboard paste because `gliff-proto` carries evdev only).
+     */
+    fun charToEvdev(ch: Char): EvdevChord? {
+        val code = ch.code
+        return if (code in 0 until CHAR_MAP.size) CHAR_MAP[code] else null
     }
 }

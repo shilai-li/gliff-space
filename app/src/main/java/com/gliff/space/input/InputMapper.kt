@@ -12,6 +12,8 @@ interface InputSink {
     fun sendPointerMotion(x: Double, y: Double)
     fun sendPointerButton(evdevButton: Int, pressed: Boolean)
     fun sendPointerAxis(axis: Int, value: Double, discrete: Int?, stop: Boolean)
+    fun sendUnicodeText(text: String) {}
+    fun onStickyModifiersChanged(activeEvdev: Set<Int>) {}
     fun onReleaseHotkey()
 }
 
@@ -40,6 +42,7 @@ class InputMapper(private val sink: InputSink) {
     }
 
     private val pressedKeys = LinkedHashSet<Int>()
+    private val stickyModifiers = LinkedHashSet<Int>()
     private var lastButtonMask: Int = 0
 
     // Remote logical desktop extent (streamWidth / scale, streamHeight / scale)
@@ -104,23 +107,146 @@ class InputMapper(private val sink: InputSink) {
             if (repeatCount > 0 || !pressedKeys.add(evdev)) {
                 return true
             }
-            sink.sendKey(evdev, true)
+            if (!stickyModifiers.contains(evdev)) {
+                sink.sendKey(evdev, true)
+            }
         } else {
             if (!pressedKeys.remove(evdev)) {
                 return true
             }
-            sink.sendKey(evdev, false)
+            if (!stickyModifiers.contains(evdev)) {
+                sink.sendKey(evdev, false)
+            }
+            if (!EvdevKeyMap.isModifier(evdev)) {
+                releaseStickyModifiers()
+            }
         }
         return true
     }
 
-    fun releaseAllHeldKeys() {
-        if (pressedKeys.isEmpty()) return
-        val copy = pressedKeys.toList()
-        pressedKeys.clear()
-        for (code in copy) {
-            sink.sendKey(code, false)
+    /**
+     * Handle a key event originating from the soft/virtual keyboard (`KeyCharacterMap.VIRTUAL_KEYBOARD`).
+     * IMEs commonly send shifted keycodes or `META_SHIFT_ON` without separate Shift down/up events,
+     * so non-modifier keys are tapped cleanly with synthetic Shift when needed.
+     */
+    fun onVirtualKeyEvent(androidKeyCode: Int, pressed: Boolean, shiftPressed: Boolean): Boolean {
+        val shiftedChord = EvdevKeyMap.shiftedKeyCodeToEvdev(androidKeyCode)
+        if (shiftedChord != null) {
+            if (pressed) tapEvdev(shiftedChord.keycode, needsShift = shiftedChord.shift)
+            return true
         }
+        val evdev = EvdevKeyMap.toEvdev(androidKeyCode, scanCode = 0) ?: return false
+        if (EvdevKeyMap.isModifier(evdev)) {
+            return onKeyEvent(androidKeyCode, 0, pressed, 0, shiftPressed)
+        }
+        if (pressed) {
+            tapEvdev(evdev, needsShift = shiftPressed)
+        }
+        return true
+    }
+
+    /**
+     * Translate committed IME text into `evdev` key taps (US-QWERTY ASCII) and delegate contiguous
+     * non-ASCII runs (e.g. CJK, emoji, accented characters) to `InputSink.sendUnicodeText`.
+     */
+    fun onCommitText(text: CharSequence) {
+        if (text.isEmpty()) return
+        var nonAscii: StringBuilder? = null
+        fun flushNonAscii() {
+            val buf = nonAscii ?: return
+            if (buf.isNotEmpty()) {
+                val chunk = buf.toString()
+                buf.setLength(0)
+                sink.sendUnicodeText(chunk)
+                releaseStickyModifiers()
+            }
+        }
+
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            val chord = EvdevKeyMap.charToEvdev(ch)
+            if (chord != null) {
+                flushNonAscii()
+                tapEvdev(chord.keycode, needsShift = chord.shift)
+                if (ch == '\r' && i + 1 < text.length && text[i + 1] == '\n') {
+                    i += 2
+                    continue
+                }
+            } else {
+                val buf = nonAscii ?: StringBuilder().also { nonAscii = it }
+                buf.append(ch)
+            }
+            i++
+        }
+        flushNonAscii()
+    }
+
+    fun onDeleteSurrounding(beforeLength: Int, afterLength: Int) {
+        repeat(beforeLength.coerceIn(0, 64)) {
+            tapEvdev(EvdevKeyMap.KEY_BACKSPACE)
+        }
+        repeat(afterLength.coerceIn(0, 64)) {
+            tapEvdev(EvdevKeyMap.KEY_DELETE)
+        }
+    }
+
+    fun tapEvdev(evdevCode: Int, needsShift: Boolean = false) {
+        val synthShift = needsShift && !isShiftHeld()
+        if (synthShift) {
+            sink.sendKey(EvdevKeyMap.KEY_LEFTSHIFT, true)
+        }
+        sink.sendKey(evdevCode, true)
+        sink.sendKey(evdevCode, false)
+        if (synthShift) {
+            sink.sendKey(EvdevKeyMap.KEY_LEFTSHIFT, false)
+        }
+        if (!EvdevKeyMap.isModifier(evdevCode)) {
+            releaseStickyModifiers()
+        }
+    }
+
+    fun toggleStickyModifier(evdevCode: Int) {
+        if (!EvdevKeyMap.isModifier(evdevCode)) return
+        if (stickyModifiers.remove(evdevCode)) {
+            if (!pressedKeys.contains(evdevCode)) {
+                sink.sendKey(evdevCode, false)
+            }
+        } else {
+            stickyModifiers.add(evdevCode)
+            if (!pressedKeys.contains(evdevCode)) {
+                sink.sendKey(evdevCode, true)
+            }
+        }
+        sink.onStickyModifiersChanged(stickyModifiers.toSet())
+    }
+
+    fun activeStickyModifiers(): Set<Int> =
+        if (stickyModifiers.isEmpty()) emptySet() else LinkedHashSet(stickyModifiers)
+
+    fun releaseStickyModifiers() {
+        if (stickyModifiers.isEmpty()) return
+        val copy = stickyModifiers.toList()
+        stickyModifiers.clear()
+        for (code in copy) {
+            if (!pressedKeys.contains(code)) {
+                sink.sendKey(code, false)
+            }
+        }
+        sink.onStickyModifiersChanged(emptySet())
+    }
+
+    fun releaseAllHeldKeys() {
+        if (pressedKeys.isNotEmpty()) {
+            val copy = pressedKeys.toList()
+            pressedKeys.clear()
+            for (code in copy) {
+                if (!stickyModifiers.contains(code)) {
+                    sink.sendKey(code, false)
+                }
+            }
+        }
+        releaseStickyModifiers()
     }
 
     fun releaseAllButtons() {
@@ -221,5 +347,7 @@ class InputMapper(private val sink: InputSink) {
 
     private fun isShiftHeld(): Boolean =
         pressedKeys.contains(EvdevKeyMap.KEY_LEFTSHIFT) ||
-            pressedKeys.contains(EvdevKeyMap.KEY_RIGHTSHIFT)
+            pressedKeys.contains(EvdevKeyMap.KEY_RIGHTSHIFT) ||
+            stickyModifiers.contains(EvdevKeyMap.KEY_LEFTSHIFT) ||
+            stickyModifiers.contains(EvdevKeyMap.KEY_RIGHTSHIFT)
 }
