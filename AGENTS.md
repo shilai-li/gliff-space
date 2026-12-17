@@ -47,7 +47,7 @@ Match native PICO OS 6.3 system Settings across all screens, dialogs, and floati
 
 ## Key Files
 
-- **Spatial App & UI:** `GliffApplication.kt` (wing containers), `MainActivity.kt`, `ui/SpatialControlAugment.kt` (Cloud Crystal bottom bar), `ui/ProfileEditorDialog.kt`, `design/index.html` (Stage 1 design spec).
+- **Spatial App & UI:** `GliffApplication.kt` (wing containers), `MainActivity.kt`, `ui/SpatialLaunchScreen.kt` (distance-optimized Cloud Crystal launch/host picker), `ui/SpatialControlAugment.kt` (Cloud Crystal bottom bar), `ui/SpatialPanelSheets.kt` (floating Resolution/Host sheets), `design/{launch,index,panels}.html` (Cloud Crystal design specs).
 - **Video, Audio & Input:** `video/H264SurfaceDecoder.kt`, `video/DesktopSurfaceView.kt`, `video/SpatialWindowSizing.kt`, `audio/PcmAudioPlayer.kt`, `audio/HostAudioCoordinator.kt`, `input/{InputMapper,EvdevKeyMap,GliffKeyCaptureService,ClipboardBridge}.kt`.
 - **Session & Persistence:** `core/{NativeBridge,SessionTab,HostProfileStore,ReconnectPolicy,WindowLaunchPlanner,SpatialWindowSlotPlanner}.kt`.
 - **Rust Core (`rust/gliff_space_core/src/`):** `lib.rs`, `protocol.rs`, `transport.rs`, `jni_bridge.rs`, `clipboard.rs`.

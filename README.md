@@ -36,8 +36,8 @@ An Android Spatial remote-desktop client for the official [`omacom/gliff`](https
 - **Android Spatial client (`app/src/main/java/com/gliff/space`):**
   - Built exclusively for **PICO Space Pro** on PICO Spatial SDK `6.3.4` (`com.pico.spatial:bom:6.3.4`, `minSdk = 35`, `compileSdk = 35`, `targetSdk = 35`, `arm64-v8a`).
   - Multi-tab & multi-window (`gliff_desktop`, `gliff_wing_left`, `gliff_wing_right` with `56 dp` spatial gap) with per-host audio coordination (`HostAudioCoordinator`).
-- **UI Design Spec (`design/index.html`):**
-  - Interactive standalone HTML design spec documenting the Cloud Crystal day-theme bottom `Augment` bar and Stage 1 Left/Right auto-aligned wing layout.
+- **UI Design Specs (`design/`):**
+  - Standalone interactive HTML specs documenting the distance-optimized Cloud Crystal launch screen (`design/launch.html`), Stage 1 Left/Right auto-aligned wing layout (`design/index.html`), and floating Resolution / Host panels (`design/panels.html`).
 
 ## Prerequisites
 
