@@ -23,7 +23,11 @@ fi
 
 PROFILE="${1:-release}"
 ABI="${GLIFF_ANDROID_ABI:-arm64-v8a}"
-API_LEVEL="${GLIFF_ANDROID_API:-29}"
+API_LEVEL="${GLIFF_ANDROID_API:-35}"
+
+if [[ "$ABI" == "arm64-v8a" ]]; then
+    export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=+lse,+rcpc,+crc"
+fi
 
 CARGO_FLAGS=()
 if [[ "$PROFILE" == "release" ]]; then

@@ -185,6 +185,7 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
     let fast_ack_tx = handle.fast_ack_sender();
     let fallback_ack_tx = handle.cmd_sender();
     let pending_video = handle.pending_video_counter();
+    let video_active = handle.video_active_flag();
 
     // Dedicated video/control JNI callback thread at URGENT_DISPLAY priority (-8).
     // Sends FrameAck directly onto the writer task's biased fast lane immediately after
@@ -222,10 +223,18 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
                     }
                     _ => None,
                 };
-                let _accepted = dispatch_event(&mut env, &cb_ref, &mids, &mut fallback_audio_buf, ev);
-                if env.exception_check().unwrap_or(false) {
-                    let _ = env.exception_describe();
-                    let _ = env.exception_clear();
+                let skip_dispatch = !video_active.load(Ordering::Acquire)
+                    && matches!(
+                        ev,
+                        SessionEvent::VideoFrame { .. } | SessionEvent::CursorPos { .. }
+                    );
+                if !skip_dispatch {
+                    let _accepted =
+                        dispatch_event(&mut env, &cb_ref, &mids, &mut fallback_audio_buf, ev);
+                    if env.exception_check().unwrap_or(false) {
+                        let _ = env.exception_describe();
+                        let _ = env.exception_clear();
+                    }
                 }
                 if let Some(frame_id) = frame_id_to_ack {
                     let ts = crate::protocol::now_ms();
@@ -797,6 +806,20 @@ pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeSendClipboar
     let text = get_string(&mut env, text);
     unsafe {
         with_handle(handle, |h| h.send(SessionCommand::ClipboardText(text)));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeSetVideoActive(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    active: jboolean,
+) {
+    unsafe {
+        with_handle(handle, |h| {
+            h.set_video_active(active != 0);
+        });
     }
 }
 

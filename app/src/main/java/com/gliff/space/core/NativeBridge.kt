@@ -88,6 +88,7 @@ object NativeBridge {
     )
     external fun nativeSendRequestKeyframe(handle: Long)
     external fun nativeSendClipboardText(handle: Long, text: String)
+    external fun nativeSetVideoActive(handle: Long, active: Boolean)
     external fun nativeSetAudioEnabled(handle: Long, enabled: Boolean)
     external fun nativeDisconnect(handle: Long)
     external fun nativeDestroy(handle: Long)

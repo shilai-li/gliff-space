@@ -18,7 +18,6 @@ bytes = "1"
 minicbor = { version = "2", features = ["alloc"] }
 thiserror = "2"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Upstream gliff protocol and framing crates (pinned commit for reproducibility)
 gliff-proto = { git = "https://github.com/omacom/gliff.git", rev = "c0a5981eb5026f542902e71e169f60b503d9569e" }
@@ -39,6 +38,10 @@ russh = { version = "0.66", default-features = false, features = [
     "key-encryption",
     "hash-sha1",
 ] }
+
+# CLI-only dependency used by `src/bin/dev_connect.rs` (omitted from Android `cdylib` builds)
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Android JNI bridge (compiled for Android targets and testable on host with feature/cfg)
 [target.'cfg(target_os = "android")'.dependencies]

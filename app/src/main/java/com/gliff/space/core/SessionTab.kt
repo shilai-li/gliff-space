@@ -115,6 +115,9 @@ class SessionTab(
     private val handleLock = Any()
     private var nativeHandle: Long = 0L
 
+    @Volatile
+    private var videoActive: Boolean = true
+
     fun connect(
         initWidth: Int,
         initHeight: Int,
@@ -267,6 +270,9 @@ class SessionTab(
         }
         synchronized(handleLock) {
             nativeHandle = handle
+            if (handle != 0L) {
+                NativeBridge.nativeSetVideoActive(handle, videoActive)
+            }
         }
     }
 
@@ -319,6 +325,17 @@ class SessionTab(
     fun sendClipboardText(text: String) {
         val h = synchronized(handleLock) { nativeHandle }
         if (h != 0L) NativeBridge.nativeSendClipboardText(h, text)
+    }
+
+    fun setVideoActive(active: Boolean) {
+        synchronized(handleLock) {
+            if (videoActive == active) return
+            videoActive = active
+            val h = nativeHandle
+            if (h != 0L) {
+                NativeBridge.nativeSetVideoActive(h, active)
+            }
+        }
     }
 
     fun setAudioEnabled(enabled: Boolean) {

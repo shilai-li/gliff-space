@@ -69,18 +69,20 @@ class InputMapperTest {
         mapper.updateRemoteGeometry(1600.0, 1000.0)
         mapper.updateVideoRect(0f, 0f, 800f, 500f)
 
-        val (ax, ay) = mapper.onAbsolutePointer(400f, 250f)
+        mapper.onAbsolutePointer(400f, 250f)
+        val ax = mapper.cursorX
+        val ay = mapper.cursorY
         assertEquals(799.5, ax, 0.5)
         assertEquals(499.5, ay, 0.5)
 
-        val (rx, ry) = mapper.onRelativePointer(100f, -50f)
-        assertEquals(ax + 100.0, rx, 0.01)
-        assertEquals(ay - 50.0, ry, 0.01)
+        mapper.onRelativePointer(100f, -50f)
+        assertEquals(ax + 100.0, mapper.cursorX, 0.01)
+        assertEquals(ay - 50.0, mapper.cursorY, 0.01)
 
         // Clamps to desktop edges
-        val (cx, cy) = mapper.onRelativePointer(10_000f, -10_000f)
-        assertEquals(1599.0, cx, 0.01)
-        assertEquals(0.0, cy, 0.01)
+        mapper.onRelativePointer(10_000f, -10_000f)
+        assertEquals(1599.0, mapper.cursorX, 0.01)
+        assertEquals(0.0, mapper.cursorY, 0.01)
 
         // Duplicate identical absolute or clamped relative pointer coordinates are deduplicated
         val beforeCount = sink.motions.size

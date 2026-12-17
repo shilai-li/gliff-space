@@ -135,39 +135,37 @@ class InputMapper(private val sink: InputSink) {
      * Map an absolute pointer coordinate (hover / touch / PICO ray) in view pixels to remote
      * logical space and send `PointerMotion`.
      */
-    fun onAbsolutePointer(viewX: Float, viewY: Float): Pair<Double, Double> {
+    fun onAbsolutePointer(viewX: Float, viewY: Float) {
         val nx = ((viewX - viewLeft) / viewWidth).toDouble().coerceIn(0.0, 1.0)
         val ny = ((viewY - viewTop) / viewHeight).toDouble().coerceIn(0.0, 1.0)
         val rx = nx * (logicalWidth - 1.0).coerceAtLeast(0.0)
         val ry = ny * (logicalHeight - 1.0).coerceAtLeast(0.0)
         if (hasSentPointer && rx == cursorX && ry == cursorY) {
-            return rx to ry
+            return
         }
         cursorX = rx
         cursorY = ry
         hasSentPointer = true
         sink.sendPointerMotion(rx, ry)
-        return rx to ry
     }
 
     /**
      * Apply a relative mouse delta from `requestPointerCapture()` onto the virtual cursor and
      * send absolute logical `PointerMotion` (the only motion message `gliff-proto` speaks).
      */
-    fun onRelativePointer(dx: Float, dy: Float): Pair<Double, Double> {
-        if (dx == 0f && dy == 0f) return cursorX to cursorY
+    fun onRelativePointer(dx: Float, dy: Float) {
+        if (dx == 0f && dy == 0f) return
         val maxX = (logicalWidth - 1.0).coerceAtLeast(0.0)
         val maxY = (logicalHeight - 1.0).coerceAtLeast(0.0)
         val nx = (cursorX + dx.toDouble()).coerceIn(0.0, maxX)
         val ny = (cursorY + dy.toDouble()).coerceIn(0.0, maxY)
         if (hasSentPointer && nx == cursorX && ny == cursorY) {
-            return cursorX to cursorY
+            return
         }
         cursorX = nx
         cursorY = ny
         hasSentPointer = true
         sink.sendPointerMotion(cursorX, cursorY)
-        return cursorX to cursorY
     }
 
     /**

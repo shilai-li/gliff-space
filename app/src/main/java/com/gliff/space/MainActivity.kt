@@ -52,6 +52,8 @@ import com.pico.spatial.ui.platform.containers.openWindowContainer
 import com.pico.spatial.ui.platform.resize.SpatialContainerUtils
 import com.pico.spatial.ui.platform.stub.SpatialLaunchActivity
 import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurfaceView.Listener {
 
@@ -74,6 +76,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private lateinit var clipboardBridge: ClipboardBridge
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "gliff-io").apply { isDaemon = true }
+    }
     private val tabs = ArrayList<SessionTab>()
     private val everConnectedTabs = HashSet<String>()
     private val reconnectAttempts = HashMap<String, Int>()
@@ -87,7 +92,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private val hostEditorSheetState = mutableStateOf(HostEditorSheetState())
     private var editorSessionCounter = 0
     private var importedKeyCounter = 0
+    @Volatile
     private var activeTab: SessionTab? = null
+    @Volatile
     private var surfaceReady = false
     private var barCollapsed = false
     private var pointerCaptured = false
@@ -419,6 +426,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         GliffKeyCaptureBridge.setActiveTarget(null)
         GliffKeyCaptureBridge.setServiceStateListener(null)
         hintHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        mainHandler.removeCallbacks(cursorUpdateRunnable)
+        cursorPostScheduled.set(false)
+        pendingCursorTab = null
         reconnectRunnables.values.forEach { mainHandler.removeCallbacks(it) }
         reconnectRunnables.clear()
         reconnectAttempts.clear()
@@ -432,6 +442,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         tabs.clear()
         audioPlayer.release()
         decoder.release()
+        ioExecutor.shutdown()
     }
 
     private fun handleAudioToggle() {
@@ -621,6 +632,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             monitorSide = assignedWingSide?.name.orEmpty(),
             anchorOutput = assignedAnchorOutput
         )
+        syncVideoActiveFlags()
         refreshUi()
     }
 
@@ -726,6 +738,21 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         refreshUi()
     }
 
+    private fun syncVideoActiveFlags() {
+        val current = activeTab
+        val ready = surfaceReady
+        for (t in tabs) {
+            t.setVideoActive(t === current && ready)
+        }
+    }
+
+    private fun hideCursorOverlay() {
+        binding.remoteCursorOverlay.hide()
+        if (binding.remoteCursorOverlay.visibility != View.GONE) {
+            binding.remoteCursorOverlay.visibility = View.GONE
+        }
+    }
+
     private fun selectTab(tab: SessionTab?) {
         if (activeTab === tab) {
             refreshUi()
@@ -735,6 +762,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         inputMapper.releaseAllButtons()
         audioPlayer.stopAndClear()
         activeTab = tab
+        syncVideoActiveFlags()
+        pendingCursorTab = null
+        lastCursorX = Double.NaN
+        lastCursorY = Double.NaN
+        cursorUsesPhysicalCoords = false
+        hideCursorOverlay()
 
         if (tab != null) {
             val geom = tab.geometry
@@ -779,6 +812,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     override fun onSurfaceReady(surface: Surface, width: Int, height: Int, scale: Float) {
         surfaceReady = true
         decoder.attachSurface(surface)
+        syncVideoActiveFlags()
         activeTab?.let { tab ->
             if (tab.state == ConnectionState.CONNECTED) {
                 val geom = tab.geometry
@@ -801,6 +835,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     override fun onSurfaceDestroyed() {
         surfaceReady = false
+        syncVideoActiveFlags()
         decoder.attachSurface(null)
     }
 
@@ -867,8 +902,15 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     override fun onTabHostKeyFingerprint(tab: SessionTab, fingerprint: String) {
         if (tab.profile.hostKeyFingerprint.isEmpty()) {
-            profileStore.updateFingerprint(tab.profile.id, fingerprint)
+            val profileId = tab.profile.id
             tab.profile = tab.profile.copy(hostKeyFingerprint = fingerprint)
+            if (!ioExecutor.isShutdown) {
+                runCatching {
+                    ioExecutor.execute {
+                        profileStore.updateFingerprint(profileId, fingerprint)
+                    }
+                }
+            }
         }
     }
 
@@ -935,8 +977,75 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     private var lastCursorLogMs = 0L
     private var lastCursorVisible: Boolean? = null
-    private var lastCursorCoords: Pair<Double, Double>? = null
+    private var lastCursorX = Double.NaN
+    private var lastCursorY = Double.NaN
     private var cursorUsesPhysicalCoords = false
+    @Volatile
+    private var pendingCursorTab: SessionTab? = null
+    @Volatile
+    private var pendingCursorX = 0.0
+    @Volatile
+    private var pendingCursorY = 0.0
+    @Volatile
+    private var pendingCursorVisible = false
+    private val cursorPostScheduled = AtomicBoolean(false)
+    private val cursorUpdateRunnable = Runnable {
+        cursorPostScheduled.set(false)
+        val tab = pendingCursorTab
+        if (tab == null || tab !== activeTab || tab.headless) return@Runnable
+        val x = pendingCursorX
+        val y = pendingCursorY
+        val visible = pendingCursorVisible
+
+        val geom = tab.geometry
+        val logicalW = geom.logicalWidth.coerceAtLeast(1.0)
+        val logicalH = geom.logicalHeight.coerceAtLeast(1.0)
+        val viewW = geom.viewWidth.coerceAtLeast(1).toDouble()
+        val viewH = geom.viewHeight.coerceAtLeast(1).toDouble()
+
+        if (x > logicalW + 2.0 || y > logicalH + 2.0) {
+            cursorUsesPhysicalCoords = true
+        }
+        val refW = if (cursorUsesPhysicalCoords) viewW else logicalW
+        val refH = if (cursorUsesPhysicalCoords) viewH else logicalH
+
+        val moved = !lastCursorX.isNaN() && (lastCursorX != x || lastCursorY != y)
+        lastCursorX = x
+        lastCursorY = y
+        val inBounds = x >= 0.0 && y >= 0.0 && x <= refW && y <= refH
+
+        val shouldShow = inBounds && (visible || moved)
+        val surface = binding.desktopSurface
+        val sx = surface.x + ((x / refW) * surface.width).toFloat()
+        val sy = surface.y + ((y / refH) * surface.height).toFloat()
+
+        val now = android.os.SystemClock.uptimeMillis()
+        if (lastCursorVisible != visible || now - lastCursorLogMs > 2000L) {
+            lastCursorVisible = visible
+            lastCursorLogMs = now
+            android.util.Log.i(
+                "GliffCursor",
+                "CursorPos x=$x y=$y -> screen=($sx,$sy) visible=$visible show=$shouldShow bmp=${tab.cursorBitmap != null} surf=${surface.width}x${surface.height}"
+            )
+        }
+
+        if (!shouldShow || surface.width <= 0 || surface.height <= 0) {
+            hideCursorOverlay()
+            return@Runnable
+        }
+
+        if (binding.remoteCursorOverlay.visibility != View.VISIBLE) {
+            binding.remoteCursorOverlay.visibility = View.VISIBLE
+        }
+        binding.remoteCursorOverlay.updateCursor(
+            x = sx,
+            y = sy,
+            visible = true,
+            bitmap = tab.cursorBitmap,
+            hotX = tab.cursorHotX.toFloat(),
+            hotY = tab.cursorHotY.toFloat()
+        )
+    }
 
     override fun onTabCursorChanged(tab: SessionTab) {
         if (tab === activeTab) {
@@ -944,7 +1053,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 val bmp = tab.cursorBitmap
                 binding.desktopSurface.applyRemoteCursor(bmp, tab.cursorHotX, tab.cursorHotY)
                 if (tab.headless) {
-                    binding.remoteCursorOverlay.hide()
+                    hideCursorOverlay()
                 }
             }
         }
@@ -952,52 +1061,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     override fun onTabCursorMoved(tab: SessionTab, x: Double, y: Double, visible: Boolean) {
         if (tab === activeTab && !tab.headless) {
-            mainHandler.post {
-                val geom = tab.geometry
-                val logicalW = geom.logicalWidth.coerceAtLeast(1.0)
-                val logicalH = geom.logicalHeight.coerceAtLeast(1.0)
-                val viewW = geom.viewWidth.coerceAtLeast(1).toDouble()
-                val viewH = geom.viewHeight.coerceAtLeast(1).toDouble()
-
-                if (x > logicalW + 2.0 || y > logicalH + 2.0) {
-                    cursorUsesPhysicalCoords = true
-                }
-                val refW = if (cursorUsesPhysicalCoords) viewW else logicalW
-                val refH = if (cursorUsesPhysicalCoords) viewH else logicalH
-
-                val coords = x to y
-                val moved = lastCursorCoords != null && lastCursorCoords != coords
-                lastCursorCoords = coords
-                val inBounds = x >= 0.0 && y >= 0.0 && x <= refW && y <= refH
-
-                val shouldShow = inBounds && (visible || moved)
-                val surface = binding.desktopSurface
-                val sx = surface.x + ((x / refW) * surface.width).toFloat()
-                val sy = surface.y + ((y / refH) * surface.height).toFloat()
-
-                val now = android.os.SystemClock.uptimeMillis()
-                if (lastCursorVisible != visible || now - lastCursorLogMs > 2000L) {
-                    lastCursorVisible = visible
-                    lastCursorLogMs = now
-                    android.util.Log.i(
-                        "GliffCursor",
-                        "CursorPos x=$x y=$y -> screen=($sx,$sy) visible=$visible show=$shouldShow bmp=${tab.cursorBitmap != null} surf=${surface.width}x${surface.height}"
-                    )
-                }
-
-                if (!shouldShow || surface.width <= 0 || surface.height <= 0) {
-                    binding.remoteCursorOverlay.hide()
-                    return@post
-                }
-
-                binding.remoteCursorOverlay.updateCursor(
-                    x = sx,
-                    y = sy,
-                    visible = true,
-                    bitmap = tab.cursorBitmap,
-                    hotX = tab.cursorHotX.toFloat(),
-                    hotY = tab.cursorHotY.toFloat()
-                )
+            pendingCursorX = x
+            pendingCursorY = y
+            pendingCursorVisible = visible
+            pendingCursorTab = tab
+            if (cursorPostScheduled.compareAndSet(false, true)) {
+                mainHandler.post(cursorUpdateRunnable)
             }
         }
     }
@@ -1124,6 +1193,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             return
         }
 
+        lastCursorX = Double.NaN
+        lastCursorY = Double.NaN
+        hideCursorOverlay()
         binding.launchComposeView.visibility = View.VISIBLE
         val activeSessionBanner = tab?.let {
             ActiveSessionBannerUi(

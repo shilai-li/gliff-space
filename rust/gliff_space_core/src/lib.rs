@@ -8,7 +8,7 @@ pub mod transport;
 #[cfg(target_os = "android")]
 mod jni_bridge;
 
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
@@ -26,8 +26,12 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 
 fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .clamp(2, 4);
         Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(workers)
             .thread_name("gliff-space-rt")
             .enable_all()
             .build()
@@ -41,6 +45,7 @@ pub struct SessionHandle {
     cmd_tx: UnboundedSender<SessionCommand>,
     fast_ack_tx: Option<UnboundedSender<(u64, u64)>>,
     pending_video: Option<Arc<AtomicUsize>>,
+    video_active: Arc<AtomicBool>,
     task: JoinHandle<()>,
 }
 
@@ -55,6 +60,14 @@ impl SessionHandle {
 
     pub fn pending_video_counter(&self) -> Option<Arc<AtomicUsize>> {
         self.pending_video.clone()
+    }
+
+    pub fn set_video_active(&self, active: bool) {
+        self.video_active.store(active, Ordering::Release);
+    }
+
+    pub fn video_active_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.video_active)
     }
 
     pub fn send(&self, cmd: SessionCommand) {
@@ -86,6 +99,7 @@ pub fn spawn_session(cfg: SessionConfig) -> (SessionHandle, UnboundedReceiver<Se
             cmd_tx,
             fast_ack_tx: None,
             pending_video: None,
+            video_active: Arc::new(AtomicBool::new(true)),
             task,
         },
         event_rx,
@@ -126,6 +140,7 @@ pub fn spawn_session_with_audio(
             cmd_tx,
             fast_ack_tx: Some(fast_ack_tx),
             pending_video: Some(pending_video),
+            video_active: Arc::new(AtomicBool::new(true)),
             task,
         },
         event_rx,
