@@ -30,7 +30,7 @@ interface SessionCallback {
     )
     fun onCursorPos(x: Double, y: Double, shapeId: Int, visible: Boolean)
     fun onClipboardText(text: String)
-    fun onAudioPcm(pcm: ByteBuffer)
+    fun onAudioPcm(pcm: ByteBuffer, length: Int)
     fun onStats(fps: Float, mbit: Float)
     fun onError(code: Int, message: String, fatal: Boolean)
     fun onClosed()

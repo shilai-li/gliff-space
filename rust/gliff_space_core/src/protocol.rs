@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Result};
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
+use gliff_proto::frame::{HEADER_LEN, MAX_FRAME_BODY, MAX_PAYLOAD};
 use gliff_proto::{
     is_incompatible, version_mismatch, Axis, ChromaMode, ClientCaps, ClientMsg, ClipboardMsg,
     Codec, ServerMsg, VideoPipeline, ERROR_ENDED_BY_HOST, FEATURE_LOCK_STATE, PROTOCOL_VERSION,
@@ -15,7 +16,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc::{unbounded_channel, Sender, UnboundedReceiver, UnboundedSender};
 
 use crate::clipboard::TextClipboardEngine;
-use crate::transport::{self, MonitorPlacement, SshAudioSpawner, TransportConfig};
+use crate::transport::{
+    self, MonitorPlacement, SshAudioSpawner, TransportConfig, TransportReader, TransportWriter,
+};
 
 const MAX_DECODE_SIDE: u32 = 4096;
 const MAX_CURSOR_SIDE: u32 = 1024;
@@ -23,6 +26,15 @@ const MAX_CLIPBOARD_CHUNK: usize = gliff_proto::clipboard::CHUNK;
 /// 48 kHz * 2 channels * 2 bytes/sample = 192,000 B/s; 20 ms = 3,840 bytes (4-byte stereo frame aligned).
 const AUDIO_FRAME_BYTES: usize = 4;
 const AUDIO_READ_BUF_BYTES: usize = 3840;
+/// Stop forwarding silent PCM chunks to JNI after 300 ms (57,600 B at 48 kHz stereo s16le)
+/// of silence so `AudioTrack` drains cleanly with zero pop and drops to 0 Hz wakeups while quiet.
+const AUDIO_SILENCE_HANGOVER_BYTES: usize = AUDIO_READ_BUF_BYTES * 15;
+/// Samples with |pcm| <= 2 (~-84 dBFS) are treated as silence to ignore PipeWire dither noise.
+const AUDIO_SILENCE_THRESHOLD: i16 = 2;
+/// Flush outbound framed writes once a coalesced batch reaches 16 KiB or 32 queued messages so a
+/// clipboard burst never delays an upcoming `FrameAck`.
+const WRITER_BATCH_MAX_BYTES: usize = 16 * 1024;
+const WRITER_BATCH_MAX_MSGS: usize = 32;
 /// Cap in-flight video frames queued between Tokio and JNI so brief Surface throttling never
 /// builds up hidden multi-frame latency; stale non-keyframes are dropped with immediate FrameAck.
 const MAX_QUEUED_VIDEO_FRAMES: usize = 3;
@@ -150,19 +162,35 @@ pub async fn run_session(
     cmd_rx: UnboundedReceiver<SessionCommand>,
     event_tx: UnboundedSender<SessionEvent>,
 ) {
-    run_session_with_audio(cfg, cmd_rx, None, None, event_tx, None).await;
+    run_session_with_audio(cfg, cmd_rx, None, None, None, event_tx, None).await;
+}
+
+fn should_probe_host_monitor(cfg: &SessionConfig) -> bool {
+    if cfg.initial_width != 0 || cfg.initial_height != 0 {
+        return false;
+    }
+    // Mirror mode (`--output auto`) already reports the host's native physical mode in
+    // `StreamConfig`, so only probe `hyprctl monitors` when launching a `--headless` session
+    // with an unspecified (`0x0`) initial resolution.
+    match &cfg.transport {
+        TransportConfig::Ssh { remote_command, .. } => {
+            remote_command.split_whitespace().any(|tok| tok == "--headless")
+        }
+        TransportConfig::Tcp { .. } => false,
+    }
 }
 
 pub async fn run_session_with_audio(
     cfg: SessionConfig,
     cmd_rx: UnboundedReceiver<SessionCommand>,
     fast_ack_rx: Option<UnboundedReceiver<(u64, u64)>>,
+    fast_ack_tx: Option<UnboundedSender<(u64, u64)>>,
     pending_video: Option<Arc<AtomicUsize>>,
     event_tx: UnboundedSender<SessionEvent>,
     audio_tx: Option<Sender<Bytes>>,
 ) {
     let _ = event_tx.send(SessionEvent::Connecting);
-    let probe_monitor = cfg.initial_width == 0 && cfg.initial_height == 0;
+    let probe_monitor = should_probe_host_monitor(&cfg);
     let connected = match transport::connect(&cfg.transport, probe_monitor).await {
         Ok(c) => c,
         Err(e) => {
@@ -189,19 +217,40 @@ pub async fn run_session_with_audio(
         }
     }
 
-    if let Err(e) = run_protocol_with_audio(
-        connected.reader,
-        connected.writer,
-        cfg,
-        cmd_rx,
-        fast_ack_rx,
-        pending_video,
-        &event_tx,
-        connected.audio_spawner,
-        audio_tx,
-    )
-    .await
-    {
+    let proto_res = match connected.reader {
+        TransportReader::Ssh(mut read_half) => {
+            run_protocol_with_audio(
+                read_half.make_reader(),
+                connected.writer,
+                cfg,
+                cmd_rx,
+                fast_ack_rx,
+                fast_ack_tx,
+                pending_video,
+                &event_tx,
+                connected.audio_spawner,
+                audio_tx,
+            )
+            .await
+        }
+        TransportReader::Stream(rd) => {
+            run_protocol_with_audio(
+                rd,
+                connected.writer,
+                cfg,
+                cmd_rx,
+                fast_ack_rx,
+                fast_ack_tx,
+                pending_video,
+                &event_tx,
+                connected.audio_spawner,
+                audio_tx,
+            )
+            .await
+        }
+    };
+
+    if let Err(e) = proto_res {
         if let Some(proto_err) = e.downcast_ref::<ProtocolError>() {
             let _ = event_tx.send(SessionEvent::Error {
                 code: proto_err.code,
@@ -238,27 +287,198 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    run_protocol_with_audio(rd, wr, cfg, cmd_rx, None, None, event_tx, None, None).await
+    run_protocol_with_audio(
+        rd,
+        TransportWriter::Stream(Box::new(wr)),
+        cfg,
+        cmd_rx,
+        None,
+        None,
+        None,
+        event_tx,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Encode a single gliff wire frame (`[body_len: u32le][payload_len: u32le][cbor][payload]`)
+/// directly into a contiguous `BytesMut` so SSH/TCP sends it in one packet with zero vectored split.
+fn encode_client_frame(
+    batch: &mut BytesMut,
+    body_scratch: &mut Vec<u8>,
+    msg: &ClientMsg,
+    payload: &[u8],
+) -> Result<()> {
+    body_scratch.clear();
+    minicbor::encode(msg, &mut *body_scratch)?;
+    anyhow::ensure!(
+        body_scratch.len() <= MAX_FRAME_BODY,
+        "client frame body {} exceeds limit",
+        body_scratch.len()
+    );
+    anyhow::ensure!(
+        payload.len() <= MAX_PAYLOAD as usize,
+        "client frame payload {} exceeds limit",
+        payload.len()
+    );
+    let body_len = body_scratch.len() as u32;
+    let payload_len = payload.len() as u32;
+    batch.reserve(HEADER_LEN + body_scratch.len() + payload.len());
+    batch.extend_from_slice(&body_len.to_le_bytes());
+    batch.extend_from_slice(&payload_len.to_le_bytes());
+    batch.extend_from_slice(body_scratch);
+    if !payload.is_empty() {
+        batch.extend_from_slice(payload);
+    }
+    Ok(())
+}
+
+/// Coalesced outbound writer loop. Encodes each `FrameAck` and control/input message into a single
+/// contiguous `Bytes` batch (draining immediately-ready items, keeping only the latest cumulative
+/// `FrameAck` when backlogged, and coalescing consecutive `PointerMotion` without reordering clicks)
+/// so `russh` emits one AES-GCM `SSH_MSG_CHANNEL_DATA` packet instead of splitting header + body.
+async fn run_writer_loop(
+    mut writer: TransportWriter,
+    mut fast_ack_rx: Option<UnboundedReceiver<(u64, u64)>>,
+    mut out_rx: UnboundedReceiver<(ClientMsg, Bytes)>,
+) -> Result<()> {
+    let mut batch = BytesMut::with_capacity(4096);
+    let mut body_scratch = Vec::with_capacity(128);
+    let mut pending_out: Option<(ClientMsg, Bytes)> = None;
+
+    loop {
+        let mut latest_ack: Option<(u64, u64)> = None;
+        let mut first_out: Option<(ClientMsg, Bytes)> = None;
+
+        // If a prior batch paused on a non-motion message or size cap, service any ready ack first
+        // and continue immediately without blocking.
+        if let Some(ref mut ack_rx) = fast_ack_rx {
+            while let Ok(ack) = ack_rx.try_recv() {
+                latest_ack = Some(ack);
+            }
+        }
+        if let Some(stashed) = pending_out.take() {
+            first_out = Some(stashed);
+        }
+
+        if latest_ack.is_none() && first_out.is_none() {
+            if let Some(ref mut ack_rx) = fast_ack_rx {
+                tokio::select! {
+                    biased;
+                    ack = ack_rx.recv() => {
+                        match ack {
+                            Some(a) => latest_ack = Some(a),
+                            None => fast_ack_rx = None,
+                        }
+                    }
+                    item = out_rx.recv() => {
+                        match item {
+                            Some(it) => first_out = Some(it),
+                            None => break,
+                        }
+                    }
+                }
+            } else {
+                match out_rx.recv().await {
+                    Some(it) => first_out = Some(it),
+                    None => break,
+                }
+            }
+            if let Some(ref mut ack_rx) = fast_ack_rx {
+                while let Ok(ack) = ack_rx.try_recv() {
+                    latest_ack = Some(ack);
+                }
+            }
+        }
+
+        batch.clear();
+        let mut encoded_count = 0usize;
+
+        if let Some((frame_id, decoded_at_ms)) = latest_ack {
+            encode_client_frame(
+                &mut batch,
+                &mut body_scratch,
+                &ClientMsg::FrameAck {
+                    frame_id,
+                    decoded_at_ms,
+                },
+                &[],
+            )?;
+            encoded_count += 1;
+        }
+
+        let mut next_out = first_out.or_else(|| out_rx.try_recv().ok());
+        while let Some((msg, payload)) = next_out.take() {
+            let msg = if let ClientMsg::PointerMotion { mut x, mut y } = msg {
+                loop {
+                    match out_rx.try_recv() {
+                        Ok((ClientMsg::PointerMotion { x: nx, y: ny }, _)) => {
+                            x = nx;
+                            y = ny;
+                        }
+                        Ok(other) => {
+                            pending_out = Some(other);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                ClientMsg::PointerMotion { x, y }
+            } else {
+                msg
+            };
+
+            let frame_est = HEADER_LEN + 64 + payload.len();
+            if encoded_count > 0
+                && (encoded_count >= WRITER_BATCH_MAX_MSGS
+                    || batch.len() + frame_est > WRITER_BATCH_MAX_BYTES)
+            {
+                if pending_out.is_some() {
+                    // `msg` is a tiny coalesced PointerMotion preceding `pending_out`; encode it
+                    // now so the stashed non-motion item preserves exact ordering on next flush.
+                    encode_client_frame(&mut batch, &mut body_scratch, &msg, &payload)?;
+                } else {
+                    pending_out = Some((msg, payload));
+                }
+                break;
+            }
+
+            encode_client_frame(&mut batch, &mut body_scratch, &msg, &payload)?;
+            encoded_count += 1;
+
+            if encoded_count >= WRITER_BATCH_MAX_MSGS || batch.len() >= WRITER_BATCH_MAX_BYTES {
+                break;
+            }
+            next_out = pending_out.take().or_else(|| out_rx.try_recv().ok());
+        }
+
+        if !batch.is_empty() {
+            writer.write_bytes(batch.split().freeze()).await?;
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_protocol_with_audio<R, W>(
+async fn run_protocol_with_audio<R>(
     rd: R,
-    wr: W,
+    mut writer: TransportWriter,
     cfg: SessionConfig,
     mut cmd_rx: UnboundedReceiver<SessionCommand>,
     fast_ack_rx: Option<UnboundedReceiver<(u64, u64)>>,
+    fast_ack_tx: Option<UnboundedSender<(u64, u64)>>,
     pending_video: Option<Arc<AtomicUsize>>,
     event_tx: &UnboundedSender<SessionEvent>,
     audio_spawner: Option<SshAudioSpawner>,
     audio_tx: Option<Sender<Bytes>>,
 ) -> Result<()>
 where
-    R: AsyncRead + Unpin + Send + 'static,
-    W: AsyncWrite + Unpin + Send + 'static,
+    R: AsyncRead + Unpin + Send,
 {
     let mut reader = Framed::new(rd);
-    let mut writer = Framed::new(wr);
+    let mut hs_buf = BytesMut::with_capacity(256);
+    let mut hs_scratch = Vec::with_capacity(128);
 
     // Advertise AV1, H.265, and H.264 with Single420 so Qualcomm's dedicated `.low_latency`
     // MediaCodec decoders handle whichever codec the host gliff-server negotiates.
@@ -270,14 +490,18 @@ where
         features: vec![FEATURE_LOCK_STATE.to_string()],
     };
 
-    writer
-        .write_msg(&ClientMsg::Hello {
+    encode_client_frame(
+        &mut hs_buf,
+        &mut hs_scratch,
+        &ClientMsg::Hello {
             version: PROTOCOL_VERSION,
             // Empty keymap instructs gliff-server to use its default US XKB keymap.
             keymap: String::new(),
             caps,
-        })
-        .await?;
+        },
+        &[],
+    )?;
+    writer.write_bytes(hs_buf.split().freeze()).await?;
 
     // Wait for HelloAck + initial StreamConfig, answering any early Ping immediately.
     let mut got_ack = false;
@@ -307,7 +531,8 @@ where
                 got_ack = true;
             }
             ServerMsg::Ping { t } => {
-                writer.write_msg(&ClientMsg::Pong { t }).await?;
+                encode_client_frame(&mut hs_buf, &mut hs_scratch, &ClientMsg::Pong { t }, &[])?;
+                writer.write_bytes(hs_buf.split().freeze()).await?;
             }
             ServerMsg::StreamConfig {
                 codec,
@@ -365,53 +590,10 @@ where
         }
     };
 
-    // Dedicated writer task with a biased fast lane for `FrameAck` so frame acknowledgments
-    // leave over SSH immediately without waiting behind pointer motion or clipboard bursts.
-    let (out_tx, mut out_rx) = unbounded_channel::<(ClientMsg, Bytes)>();
-    let mut writer_task = tokio::spawn(async move {
-        let mut fast_ack_rx = fast_ack_rx;
-        loop {
-            if let Some(ref mut ack_rx) = fast_ack_rx {
-                tokio::select! {
-                    biased;
-                    ack = ack_rx.recv() => {
-                        match ack {
-                            Some((frame_id, decoded_at_ms)) => {
-                                writer.write_msg(&ClientMsg::FrameAck { frame_id, decoded_at_ms }).await?;
-                            }
-                            None => {
-                                fast_ack_rx = None;
-                            }
-                        }
-                    }
-                    item = out_rx.recv() => {
-                        match item {
-                            Some((msg, payload)) => {
-                                if payload.is_empty() {
-                                    writer.write_msg(&msg).await?;
-                                } else {
-                                    writer.write_msg_with_payloads(&msg, &[&payload]).await?;
-                                }
-                            }
-                            None => break,
-                        }
-                    }
-                }
-            } else {
-                match out_rx.recv().await {
-                    Some((msg, payload)) => {
-                        if payload.is_empty() {
-                            writer.write_msg(&msg).await?;
-                        } else {
-                            writer.write_msg_with_payloads(&msg, &[&payload]).await?;
-                        }
-                    }
-                    None => break,
-                }
-            }
-        }
-        Ok::<(), gliff_transport::Error>(())
-    });
+    // Dedicated writer task with a biased fast lane for `FrameAck` and single-packet frame
+    // batching so acknowledgments and input leave without header/body splitting or pointer lag.
+    let (out_tx, out_rx) = unbounded_channel::<(ClientMsg, Bytes)>();
+    let mut writer_task = tokio::spawn(run_writer_loop(writer, fast_ack_rx, out_rx));
 
     // If the client requested an explicit size differing from the server's initial
     // stream, send Resize right away (in mirror mode with 0x0, keep the host's native output).
@@ -547,14 +729,20 @@ where
                                 .as_ref()
                                 .is_some_and(|c| c.load(Ordering::Acquire) >= MAX_QUEUED_VIDEO_FRAMES);
                         if drop_stale {
-                            // Keep latency bounded and gliff-server's credit window moving.
-                            let _ = out_tx.send((
-                                ClientMsg::FrameAck {
-                                    frame_id,
-                                    decoded_at_ms: now_ms(),
-                                },
-                                Bytes::new(),
-                            ));
+                            // Keep latency bounded and gliff-server's credit window moving via the
+                            // fast ack lane so dropped-frame acks don't queue behind clipboard/input.
+                            let ts = now_ms();
+                            if let Some(ref tx) = fast_ack_tx {
+                                let _ = tx.send((frame_id, ts));
+                            } else {
+                                let _ = out_tx.send((
+                                    ClientMsg::FrameAck {
+                                        frame_id,
+                                        decoded_at_ms: ts,
+                                    },
+                                    Bytes::new(),
+                                ));
+                            }
                             let should_req = last_backpressure_kf
                                 .is_none_or(|t| t.elapsed() >= BACKPRESSURE_KEYFRAME_COOLDOWN);
                             if should_req {
@@ -730,7 +918,7 @@ where
             written = &mut writer_task => {
                 match written {
                     Ok(Ok(())) => break,
-                    Ok(Err(e)) => return Err(e.into()),
+                    Ok(Err(e)) => return Err(e),
                     Err(e) => return Err(e.into()),
                 }
             }
@@ -759,6 +947,7 @@ where
         }
     }
     let _ = out_tx.send((ClientMsg::Bye, Bytes::new()));
+    drop(fast_ack_tx);
     drop(out_tx);
     let _ = tokio::time::timeout(Duration::from_millis(250), writer_task).await;
     Ok(())
@@ -870,10 +1059,22 @@ fn handle_session_command(
 
 /// Keeps arbitrary byte chunks aligned to 4-byte stereo s16le PCM frames so channel
 /// order and sample byte boundaries are never corrupted across SSH read splits.
-#[derive(Default)]
+/// Reuses a single `BytesMut` staging buffer to avoid per-chunk `Vec` allocations when the
+/// consumer drains ahead of the next chunk.
 pub struct PcmFrameAligner {
     rem: [u8; AUDIO_FRAME_BYTES],
     rem_len: usize,
+    buf: BytesMut,
+}
+
+impl Default for PcmFrameAligner {
+    fn default() -> Self {
+        Self {
+            rem: [0u8; AUDIO_FRAME_BYTES],
+            rem_len: 0,
+            buf: BytesMut::with_capacity(AUDIO_READ_BUF_BYTES * 2),
+        }
+    }
 }
 
 impl PcmFrameAligner {
@@ -889,20 +1090,33 @@ impl PcmFrameAligner {
             return None;
         }
 
-        let mut out = Vec::with_capacity(emit_len);
+        self.buf.reserve(emit_len);
         if self.rem_len > 0 {
-            out.extend_from_slice(&self.rem[..self.rem_len]);
+            self.buf.extend_from_slice(&self.rem[..self.rem_len]);
         }
         let take_from_input = emit_len - self.rem_len;
-        out.extend_from_slice(&input[..take_from_input]);
+        self.buf.extend_from_slice(&input[..take_from_input]);
 
         let leftover = input.len() - take_from_input;
         if leftover > 0 {
             self.rem[..leftover].copy_from_slice(&input[take_from_input..]);
         }
         self.rem_len = leftover;
-        Some(Bytes::from(out))
+        Some(self.buf.split_to(emit_len).freeze())
     }
+}
+
+/// Fast silence detector for 16-bit little-endian stereo PCM (|sample| <= 2, ~-84 dBFS).
+pub fn is_silent_pcm_s16le(pcm: &[u8]) -> bool {
+    let mut words = pcm.chunks_exact(8);
+    if words.all(|w| u64::from_ne_bytes(w.try_into().unwrap()) == 0) {
+        let rem = words.remainder();
+        if rem.iter().all(|&b| b == 0) {
+            return true;
+        }
+    }
+    pcm.chunks_exact(2)
+        .all(|pair| i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs() <= AUDIO_SILENCE_THRESHOLD as u16)
 }
 
 async fn run_audio_capture(
@@ -925,6 +1139,7 @@ async fn run_audio_capture(
 
     let mut buf = [0u8; AUDIO_READ_BUF_BYTES];
     let mut aligner = PcmFrameAligner::default();
+    let mut silent_bytes: usize = 0;
     loop {
         match stream.read(&mut buf).await {
             Ok(0) => {
@@ -933,6 +1148,15 @@ async fn run_audio_capture(
             }
             Ok(n) => {
                 if let Some(chunk) = aligner.push(&buf[..n]) {
+                    if is_silent_pcm_s16le(&chunk) {
+                        silent_bytes = silent_bytes.saturating_add(chunk.len());
+                        if silent_bytes > AUDIO_SILENCE_HANGOVER_BYTES {
+                            // Suppress sustained silence after 300 ms hangover so JNI & AudioTrack sleep.
+                            continue;
+                        }
+                    } else {
+                        silent_bytes = 0;
+                    }
                     if let Some(ref atx) = dedicated_audio {
                         match atx.try_send(chunk) {
                             Ok(()) => {}
@@ -1192,5 +1416,134 @@ mod tests {
                 pressed: true,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn writer_batches_header_body_and_coalesces_acks_and_motion_in_single_write() {
+        use std::io;
+        use std::pin::Pin;
+        use std::sync::{Arc, Mutex};
+        use std::task::{Context, Poll};
+
+        struct RecordingWriter {
+            writes: Arc<Mutex<Vec<Vec<u8>>>>,
+        }
+        impl AsyncWrite for RecordingWriter {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                self.writes.lock().unwrap().push(buf.to_vec());
+                Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let rec = RecordingWriter {
+            writes: Arc::clone(&writes),
+        };
+        let (ack_tx, ack_rx) = unbounded_channel();
+        let (out_tx, out_rx) = unbounded_channel();
+
+        // Queue 3 cumulative acks, 3 pointer moves, then a click before polling the writer.
+        ack_tx.send((1, 100)).unwrap();
+        ack_tx.send((2, 101)).unwrap();
+        ack_tx.send((3, 102)).unwrap();
+        out_tx.send((ClientMsg::PointerMotion { x: 1.0, y: 2.0 }, Bytes::new())).unwrap();
+        out_tx.send((ClientMsg::PointerMotion { x: 3.0, y: 4.0 }, Bytes::new())).unwrap();
+        out_tx.send((ClientMsg::PointerMotion { x: 5.0, y: 6.0 }, Bytes::new())).unwrap();
+        out_tx
+            .send((
+                ClientMsg::PointerButton {
+                    button: 0x110,
+                    pressed: true,
+                },
+                Bytes::new(),
+            ))
+            .unwrap();
+        drop(ack_tx);
+        drop(out_tx);
+
+        run_writer_loop(TransportWriter::Stream(Box::new(rec)), Some(ack_rx), out_rx)
+            .await
+            .unwrap();
+
+        let captured = writes.lock().unwrap();
+        assert_eq!(
+            captured.len(),
+            1,
+            "expected a single coalesced write, got {} writes",
+            captured.len()
+        );
+        let mut rd = Framed::new(&captured[0][..]);
+        assert_eq!(
+            rd.read_msg::<ClientMsg>().await.unwrap(),
+            ClientMsg::FrameAck {
+                frame_id: 3,
+                decoded_at_ms: 102,
+            }
+        );
+        assert_eq!(
+            rd.read_msg::<ClientMsg>().await.unwrap(),
+            ClientMsg::PointerMotion { x: 5.0, y: 6.0 }
+        );
+        assert_eq!(
+            rd.read_msg::<ClientMsg>().await.unwrap(),
+            ClientMsg::PointerButton {
+                button: 0x110,
+                pressed: true,
+            }
+        );
+    }
+
+    #[test]
+    fn silence_detector_handles_zeros_dither_and_signal() {
+        assert!(is_silent_pcm_s16le(&[]));
+        assert!(is_silent_pcm_s16le(&[0u8; 3840]));
+        let dither: Vec<u8> = [0i16, 1, -1, 2, -2, 0]
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect();
+        assert!(is_silent_pcm_s16le(&dither));
+        let mut loud = vec![0u8; 64];
+        loud[30..32].copy_from_slice(&12i16.to_le_bytes());
+        assert!(!is_silent_pcm_s16le(&loud));
+        let mut neg_loud = vec![0u8; 64];
+        neg_loud[0..2].copy_from_slice(&(-50i16).to_le_bytes());
+        assert!(!is_silent_pcm_s16le(&neg_loud));
+    }
+
+    #[test]
+    fn should_probe_host_monitor_skips_mirror_and_explicit_sizes() {
+        let base = |cmd: &str, w: u32, h: u32| SessionConfig {
+            transport: TransportConfig::Ssh {
+                host: "127.0.0.1".into(),
+                port: 22,
+                username: "u".into(),
+                private_key_pem: None,
+                passphrase: None,
+                password: None,
+                remote_command: cmd.into(),
+                expected_fingerprint: None,
+            },
+            initial_width: w,
+            initial_height: h,
+            initial_scale: 2.0,
+            max_width: 3840,
+            max_height: 2160,
+            auto_ack_frames: false,
+            monitor_placement: None,
+        };
+        assert!(!should_probe_host_monitor(&base("gliff-server --stdio --output auto", 0, 0)));
+        assert!(!should_probe_host_monitor(&base("", 0, 0)));
+        assert!(should_probe_host_monitor(&base("gliff-server --stdio --headless", 0, 0)));
+        assert!(!should_probe_host_monitor(&base("gliff-server --stdio --headless", 3840, 1600)));
     }
 }

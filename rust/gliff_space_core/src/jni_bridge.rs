@@ -6,8 +6,9 @@ use std::sync::Once;
 use std::thread;
 
 use gliff_proto::{Axis, Codec};
-use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, JNI_VERSION_1_6};
+use jni::objects::{GlobalRef, JClass, JMethodID, JObject, JString, JValue};
+use jni::signature::{Primitive, ReturnType};
+use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, jvalue, JNI_VERSION_1_6};
 use jni::{JNIEnv, JavaVM};
 
 use crate::protocol::{SessionCommand, SessionConfig, SessionEvent};
@@ -53,6 +54,118 @@ fn get_opt_string(env: &mut JNIEnv, s: JString) -> Option<String> {
     }
 }
 
+/// Cached hot-path `JMethodID`s for a `SessionCallback` instance, avoiding per-frame/per-chunk
+/// `GetObjectClass` + `GetMethodID` lookups inside ART.
+struct CallbackMethodIds {
+    on_video_frame: Option<JMethodID>,
+    on_cursor_pos: Option<JMethodID>,
+    on_audio_pcm: Option<JMethodID>,
+    on_stats: Option<JMethodID>,
+}
+
+impl CallbackMethodIds {
+    fn resolve(env: &mut JNIEnv, cb: &GlobalRef) -> Self {
+        let cls = match env.get_object_class(cb.as_obj()) {
+            Ok(c) => c,
+            Err(_) => {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                return Self {
+                    on_video_frame: None,
+                    on_cursor_pos: None,
+                    on_audio_pcm: None,
+                    on_stats: None,
+                };
+            }
+        };
+        let mut lookup = |name: &str, sig: &str| -> Option<JMethodID> {
+            let res = env.get_method_id(&cls, name, sig).ok();
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            res
+        };
+        let mids = Self {
+            on_video_frame: lookup("onVideoFrame", "(JJZLjava/nio/ByteBuffer;)Z"),
+            on_cursor_pos: lookup("onCursorPos", "(DDIZ)V"),
+            on_audio_pcm: lookup("onAudioPcm", "(Ljava/nio/ByteBuffer;I)V"),
+            on_stats: lookup("onStats", "(FF)V"),
+        };
+        let _ = env.delete_local_ref(cls);
+        mids
+    }
+}
+
+/// Restore the JVM/Linux thread name after `JavaVM::attach_current_thread()` (which passes a null
+/// `JavaVMAttachArgs` name and causes ART to rename the thread to `Thread-N`).
+fn set_java_thread_name(env: &mut JNIEnv, name: &str) {
+    if let (Ok(thread_cls), Ok(jname)) = (env.find_class("java/lang/Thread"), env.new_string(name)) {
+        if let Ok(cur) = env.call_static_method(
+            &thread_cls,
+            "currentThread",
+            "()Ljava/lang/Thread;",
+            &[],
+        ) {
+            if let Ok(cur_obj) = cur.l() {
+                let _ = env.call_method(
+                    &cur_obj,
+                    "setName",
+                    "(Ljava/lang/String;)V",
+                    &[JValue::Object(&jname)],
+                );
+                let _ = env.delete_local_ref(cur_obj);
+            }
+        }
+        let _ = env.delete_local_ref(jname);
+        let _ = env.delete_local_ref(thread_cls);
+    }
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
+/// Fixed-size pinned staging buffer wrapped once in a `GlobalRef` `DirectByteBuffer` so 50 Hz PCM
+/// chunks cross JNI with zero `NewDirectByteBuffer` or `DeleteLocalRef` allocations per chunk.
+struct PinnedAudioBuffer {
+    // Declared before `storage` so the JVM GlobalRef is always dropped before freeing backing bytes.
+    jbuf: Option<GlobalRef>,
+    storage: Vec<u8>,
+}
+
+impl PinnedAudioBuffer {
+    fn new(env: &mut JNIEnv, capacity: usize) -> Self {
+        let mut storage = vec![0u8; capacity.max(4096)];
+        let jbuf = unsafe { env.new_direct_byte_buffer(storage.as_mut_ptr(), storage.len()) }
+            .ok()
+            .and_then(|local| {
+                let global = env.new_global_ref(&local).ok();
+                let _ = env.delete_local_ref(local);
+                global
+            });
+        Self { storage, jbuf }
+    }
+
+    fn ensure_capacity(&mut self, env: &mut JNIEnv, min_cap: usize) -> Option<&GlobalRef> {
+        if min_cap > self.storage.len() || self.jbuf.is_none() {
+            // Drop old GlobalRef before reallocating so the JVM never holds a dangling pointer.
+            self.jbuf = None;
+            let new_cap = min_cap.next_power_of_two().max(4096);
+            self.storage.resize(new_cap, 0);
+            self.jbuf = unsafe {
+                env.new_direct_byte_buffer(self.storage.as_mut_ptr(), self.storage.len())
+            }
+            .ok()
+            .and_then(|local| {
+                let global = env.new_global_ref(&local).ok();
+                let _ = env.delete_local_ref(local);
+                global
+            });
+        }
+        self.jbuf.as_ref()
+    }
+}
+
 fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) -> jlong {
     init_android_logging();
     let Ok(vm) = env.get_java_vm() else {
@@ -83,18 +196,22 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
             let Ok(mut env) = vm.attach_current_thread() else {
                 return;
             };
+            set_java_thread_name(&mut env, "gliff-jni-cb");
             // android.os.Process.setThreadPriority(THREAD_PRIORITY_URGENT_DISPLAY = -8)
             if let Ok(proc_cls) = env.find_class("android/os/Process") {
                 let _ = env.call_static_method(
-                    proc_cls,
+                    &proc_cls,
                     "setThreadPriority",
                     "(I)V",
                     &[JValue::Int(-8)],
                 );
+                let _ = env.delete_local_ref(proc_cls);
                 if env.exception_check().unwrap_or(false) {
                     let _ = env.exception_clear();
                 }
             }
+            let mids = CallbackMethodIds::resolve(&mut env, &cb_ref);
+            let mut fallback_audio_buf = PinnedAudioBuffer::new(&mut env, 4096);
             while let Some(ev) = event_rx.blocking_recv() {
                 let frame_id_to_ack = match &ev {
                     SessionEvent::VideoFrame { frame_id, .. } => {
@@ -105,7 +222,7 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
                     }
                     _ => None,
                 };
-                let _accepted = dispatch_event(&mut env, &cb_ref, ev);
+                let _accepted = dispatch_event(&mut env, &cb_ref, &mids, &mut fallback_audio_buf, ev);
                 if env.exception_check().unwrap_or(false) {
                     let _ = env.exception_describe();
                     let _ = env.exception_clear();
@@ -122,7 +239,8 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
                     }
                 }
             }
-            // Drop GlobalRef while thread is still attached to JVM (avoids detached-thread warning)
+            // Drop GlobalRefs while thread is still attached to JVM (and before backing Vec drops).
+            drop(fallback_audio_buf);
             drop(cb_ref);
         });
 
@@ -133,38 +251,69 @@ fn start_with_config(env: &mut JNIEnv, cfg: SessionConfig, callback: JObject) ->
             let Ok(mut env) = audio_vm.attach_current_thread() else {
                 return;
             };
+            set_java_thread_name(&mut env, "gliff-jni-audio");
+            let mids = CallbackMethodIds::resolve(&mut env, &audio_cb_ref);
+            let mut pinned = PinnedAudioBuffer::new(&mut env, 4096);
             while let Some(pcm) = audio_rx.blocking_recv() {
-                dispatch_audio_pcm(&mut env, &audio_cb_ref, &pcm);
+                dispatch_audio_pcm(&mut env, &audio_cb_ref, &mids, &mut pinned, &pcm);
                 if env.exception_check().unwrap_or(false) {
                     let _ = env.exception_describe();
                     let _ = env.exception_clear();
                 }
             }
+            drop(pinned);
             drop(audio_cb_ref);
         });
 
     Box::into_raw(Box::new(handle)) as jlong
 }
 
-fn dispatch_audio_pcm(env: &mut JNIEnv, cb: &GlobalRef, pcm: &[u8]) {
-    if pcm.is_empty() {
+fn dispatch_audio_pcm(
+    env: &mut JNIEnv,
+    cb: &GlobalRef,
+    mids: &CallbackMethodIds,
+    pinned: &mut PinnedAudioBuffer,
+    pcm: &[u8],
+) {
+    let len = pcm.len();
+    if len == 0 {
         return;
     }
+    if pinned.ensure_capacity(env, len).is_none() {
+        return;
+    }
+    pinned.storage[..len].copy_from_slice(pcm);
+    let Some(ref jbuf) = pinned.jbuf else {
+        return;
+    };
     let obj = cb.as_obj();
-    // SAFETY: `pcm` remains alive and immutable for the entire synchronous `onAudioPcm` call,
-    // during which Kotlin copies it into its pooled audio ring buffer.
-    if let Ok(jbuf) = unsafe { env.new_direct_byte_buffer(pcm.as_ptr() as *mut u8, pcm.len()) } {
+    if let Some(mid) = mids.on_audio_pcm {
+        let args = [
+            jvalue { l: jbuf.as_raw() },
+            jvalue { i: len as jint },
+        ];
+        // SAFETY: `mid` matches `(Ljava/nio/ByteBuffer;I)V` on `cb`'s class and `pinned.storage`
+        // stays alive and immutable until this synchronous JNI call returns.
+        let _ = unsafe {
+            env.call_method_unchecked(obj, mid, ReturnType::Primitive(Primitive::Void), &args)
+        };
+    } else {
         let _ = env.call_method(
             obj,
             "onAudioPcm",
-            "(Ljava/nio/ByteBuffer;)V",
-            &[JValue::Object(&jbuf)],
+            "(Ljava/nio/ByteBuffer;I)V",
+            &[JValue::Object(jbuf.as_obj()), JValue::Int(len as jint)],
         );
-        let _ = env.delete_local_ref(jbuf);
     }
 }
 
-fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) -> bool {
+fn dispatch_event(
+    env: &mut JNIEnv,
+    cb: &GlobalRef,
+    mids: &CallbackMethodIds,
+    audio_buf: &mut PinnedAudioBuffer,
+    ev: SessionEvent,
+) -> bool {
     let obj = cb.as_obj();
     match ev {
         SessionEvent::Connecting => {
@@ -258,8 +407,25 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) -> bool {
             if let Ok(jbuf) =
                 unsafe { env.new_direct_byte_buffer(data.as_ptr() as *mut u8, data.len()) }
             {
-                let accepted = env
-                    .call_method(
+                let accepted = if let Some(mid) = mids.on_video_frame {
+                    let args = [
+                        jvalue { j: frame_id as jlong },
+                        jvalue { j: pts_us as jlong },
+                        jvalue { z: keyframe as jboolean },
+                        jvalue { l: jbuf.as_raw() },
+                    ];
+                    unsafe {
+                        env.call_method_unchecked(
+                            obj,
+                            mid,
+                            ReturnType::Primitive(Primitive::Boolean),
+                            &args,
+                        )
+                    }
+                    .and_then(|v| v.z())
+                    .unwrap_or(false)
+                } else {
+                    env.call_method(
                         obj,
                         "onVideoFrame",
                         "(JJZLjava/nio/ByteBuffer;)Z",
@@ -271,7 +437,8 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) -> bool {
                         ],
                     )
                     .and_then(|v| v.z())
-                    .unwrap_or(false);
+                    .unwrap_or(false)
+                };
                 let _ = env.delete_local_ref(jbuf);
                 accepted
             } else {
@@ -310,17 +477,34 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) -> bool {
             shape_id,
             visible,
         } => {
-            let _ = env.call_method(
-                obj,
-                "onCursorPos",
-                "(DDIZ)V",
-                &[
-                    JValue::Double(x),
-                    JValue::Double(y),
-                    JValue::Int(shape_id as jint),
-                    JValue::Bool(visible as u8),
-                ],
-            );
+            if let Some(mid) = mids.on_cursor_pos {
+                let args = [
+                    jvalue { d: x },
+                    jvalue { d: y },
+                    jvalue { i: shape_id as jint },
+                    jvalue { z: visible as jboolean },
+                ];
+                let _ = unsafe {
+                    env.call_method_unchecked(
+                        obj,
+                        mid,
+                        ReturnType::Primitive(Primitive::Void),
+                        &args,
+                    )
+                };
+            } else {
+                let _ = env.call_method(
+                    obj,
+                    "onCursorPos",
+                    "(DDIZ)V",
+                    &[
+                        JValue::Double(x),
+                        JValue::Double(y),
+                        JValue::Int(shape_id as jint),
+                        JValue::Bool(visible as u8),
+                    ],
+                );
+            }
             true
         }
         SessionEvent::ClipboardText(text) => {
@@ -336,16 +520,28 @@ fn dispatch_event(env: &mut JNIEnv, cb: &GlobalRef, ev: SessionEvent) -> bool {
             true
         }
         SessionEvent::AudioPcm(pcm) => {
-            dispatch_audio_pcm(env, cb, &pcm);
+            dispatch_audio_pcm(env, cb, mids, audio_buf, &pcm);
             true
         }
         SessionEvent::Stats { fps, mbit } => {
-            let _ = env.call_method(
-                obj,
-                "onStats",
-                "(FF)V",
-                &[JValue::Float(fps), JValue::Float(mbit)],
-            );
+            if let Some(mid) = mids.on_stats {
+                let args = [jvalue { f: fps }, jvalue { f: mbit }];
+                let _ = unsafe {
+                    env.call_method_unchecked(
+                        obj,
+                        mid,
+                        ReturnType::Primitive(Primitive::Void),
+                        &args,
+                    )
+                };
+            } else {
+                let _ = env.call_method(
+                    obj,
+                    "onStats",
+                    "(FF)V",
+                    &[JValue::Float(fps), JValue::Float(mbit)],
+                );
+            }
             true
         }
         SessionEvent::Error {

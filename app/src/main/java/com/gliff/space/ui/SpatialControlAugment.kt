@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,7 +59,6 @@ data class TabChipUi(
 data class ControlBarUiState(
     val tabs: List<TabChipUi> = emptyList(),
     val hasActiveTab: Boolean = false,
-    val statsSummary: String = "",
     val reconnectingBanner: String = "",
     val isConnected: Boolean = false,
     val resolutionLabel: String = "Res",
@@ -109,6 +109,7 @@ private val DotIdle = Color(0xFF64748B)
 @Composable
 fun SpatialControlAugment(
     state: ControlBarUiState,
+    statsSummaryState: State<String>,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onResolutionClick: () -> Unit,
@@ -138,11 +139,13 @@ fun SpatialControlAugment(
                 if (state.collapsed && state.isConnected) {
                     CollapsedBar(
                         state = state,
+                        statsSummaryState = statsSummaryState,
                         onExpand = onToggleCollapse
                     )
                 } else {
                     ExpandedBar(
                         state = state,
+                        statsSummaryState = statsSummaryState,
                         onSelectTab = onSelectTab,
                         onCloseTab = onCloseTab,
                         onResolutionClick = onResolutionClick,
@@ -163,6 +166,7 @@ fun SpatialControlAugment(
 @Composable
 private fun CollapsedBar(
     state: ControlBarUiState,
+    statsSummaryState: State<String>,
     onExpand: () -> Unit
 ) {
     val activeLabel = state.tabs.firstOrNull { it.isActive }?.label ?: "Gliff"
@@ -210,17 +214,7 @@ private fun CollapsedBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (state.statsSummary.isNotEmpty()) {
-                BasicText(
-                    text = state.statsSummary,
-                    style = TextStyle(
-                        color = TextSecondary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace
-                    ),
-                    maxLines = 1
-                )
-            }
+            StatsSummaryText(statsSummaryState = statsSummaryState, modifier = Modifier)
             BasicText(
                 text = "▲",
                 style = TextStyle(
@@ -235,6 +229,7 @@ private fun CollapsedBar(
 @Composable
 private fun ExpandedBar(
     state: ControlBarUiState,
+    statsSummaryState: State<String>,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onResolutionClick: () -> Unit,
@@ -279,17 +274,11 @@ private fun ExpandedBar(
                 ),
                 maxLines = 1
             )
-        } else if (state.statsSummary.isNotEmpty()) {
-            BasicText(
-                text = state.statsSummary,
+        } else {
+            StatsSummaryText(
+                statsSummaryState = statsSummaryState,
                 modifier = Modifier.padding(horizontal = 6.dp),
-                style = TextStyle(
-                    color = TextSecondary,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Medium
-                ),
-                maxLines = 1
+                fontWeight = FontWeight.Medium
             )
         }
 
@@ -431,10 +420,10 @@ private fun TabChip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            CompositionLocalProvider(
-                LocalSpatialAudioEffectConfiguration provides
-                    SpatialAudioEffectConfiguration.Default.copy(opClickEffect = SpatialSoundEffect.OpClose)
-            ) {
+            val closeAudioConfig = remember {
+                SpatialAudioEffectConfiguration.Default.copy(opClickEffect = SpatialSoundEffect.OpClose)
+            }
+            CompositionLocalProvider(LocalSpatialAudioEffectConfiguration provides closeAudioConfig) {
                 Box(
                     modifier = Modifier
                         .size(22.dp)
@@ -522,6 +511,28 @@ private fun EyeHoverPill(
                 maxLines = 1
             )
         }
+    }
+}
+
+@Composable
+private fun StatsSummaryText(
+    statsSummaryState: State<String>,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight = FontWeight.Normal
+) {
+    val summary = statsSummaryState.value
+    if (summary.isNotEmpty()) {
+        BasicText(
+            text = summary,
+            modifier = modifier,
+            style = TextStyle(
+                color = TextSecondary,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = fontWeight
+            ),
+            maxLines = 1
+        )
     }
 }
 

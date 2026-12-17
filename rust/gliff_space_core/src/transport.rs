@@ -3,16 +3,29 @@
 //! - Development TCP `--connect` mode for `gliff-server --listen`
 
 use std::borrow::Cow;
+use std::io::{self, IoSlice};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use bytes::Bytes;
 use russh::cipher;
 use russh::client::{self, AuthResult, Config as SshConfig, Handle, Handler};
 use russh::keys::{decode_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::{ChannelId, Preferred};
-use tokio::io::{AsyncRead, AsyncWrite};
+use russh::{ChannelId, ChannelReadHalf, ChannelWriteHalf, Limits, Preferred};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
+
+/// Read-side userspace buffer wrapped around the SSH `TcpStream` so `russh`'s 4-byte packet-length
+/// `read_exact` calls do not execute a separate kernel `recv()` syscall for every SSH packet.
+/// Tokio `BufReader` returns immediately once >= 1 byte is ready (zero added latency).
+const SSH_TCP_READ_BUF_BYTES: usize = 256 * 1024;
+/// Match OpenSSH's 4 GiB AES-GCM rekey default (far below NIST SP 800-38D's 64 GiB block limit)
+/// instead of `russh`'s 1 GiB default, cutting KEX rekey pauses by 4x on high-bitrate streams.
+const SSH_REKEY_BYTES: usize = 4 * 1024 * 1024 * 1024;
 
 /// Where and how to connect to `gliff-server`.
 #[derive(Debug, Clone)]
@@ -293,11 +306,125 @@ impl SshAudioSpawner {
     }
 }
 
-/// Active transport stream split into reader/writer halves plus an optional SSH audio
+/// Buffers only the TCP read half passed to `russh::client::connect_stream` while keeping writes
+/// direct with `TCP_NODELAY`.
+struct BufferedReadStream {
+    rd: BufReader<OwnedReadHalf>,
+    wr: OwnedWriteHalf,
+}
+
+impl BufferedReadStream {
+    fn new(socket: TcpStream, read_cap: usize) -> Self {
+        let (rd, wr) = socket.into_split();
+        Self {
+            rd: BufReader::with_capacity(read_cap, rd),
+            wr,
+        }
+    }
+}
+
+impl AsyncRead for BufferedReadStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.rd).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for BufferedReadStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.wr).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.wr).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.wr.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.wr).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.wr).poll_shutdown(cx)
+    }
+}
+
+/// Lock-free SSH channel writer backed directly by `ChannelWriteHalf::data_bytes`, avoiding
+/// `tokio::io::split`'s shared `BiLock` mutex and `ChannelTx`'s per-write `Box::pin` / copy.
+pub struct SshChannelWriter(Option<ChannelWriteHalf<client::Msg>>);
+
+impl SshChannelWriter {
+    pub async fn write_bytes(&self, data: Bytes) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        if let Some(ref wh) = self.0 {
+            wh.data_bytes(data).await.context("SSH channel write failed")?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SshChannelWriter {
+    fn drop(&mut self) {
+        if let Some(wh) = self.0.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = wh.close().await;
+                });
+            }
+        }
+    }
+}
+
+/// Read side of an active transport (lock-free `ChannelReadHalf` for SSH or raw `AsyncRead`).
+pub enum TransportReader {
+    Ssh(ChannelReadHalf),
+    Stream(Box<dyn AsyncRead + Unpin + Send>),
+}
+
+/// Write side of an active transport (zero-copy `data_bytes` for SSH or `AsyncWrite` for TCP/tests).
+pub enum TransportWriter {
+    Ssh(SshChannelWriter),
+    Stream(Box<dyn AsyncWrite + Unpin + Send>),
+}
+
+impl TransportWriter {
+    /// Write a complete contiguous frame batch in a single SSH packet / stream write.
+    pub async fn write_bytes(&mut self, data: Bytes) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        match self {
+            Self::Ssh(w) => w.write_bytes(data).await,
+            Self::Stream(w) => {
+                w.write_all(&data).await?;
+                w.flush().await?;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Active transport stream split into lock-free reader/writer halves plus an optional SSH audio
 /// channel spawner (which also keeps the underlying SSH session alive).
 pub struct ConnectedTransport {
-    pub reader: Box<dyn AsyncRead + Unpin + Send>,
-    pub writer: Box<dyn AsyncWrite + Unpin + Send>,
+    pub reader: TransportReader,
+    pub writer: TransportWriter,
     pub host_fingerprint: Option<String>,
     pub host_monitor: Option<HostMonitorMode>,
     pub audio_spawner: Option<SshAudioSpawner>,
@@ -403,10 +530,10 @@ async fn connect_tcp(addr: &str) -> Result<ConnectedTransport> {
         .with_context(|| format!("timed out connecting to {addr}"))?
         .with_context(|| format!("TCP connect to {addr}"))?;
     stream.set_nodelay(true)?;
-    let (rd, wr) = tokio::io::split(stream);
+    let (rd, wr) = stream.into_split();
     Ok(ConnectedTransport {
-        reader: Box::new(rd),
-        writer: Box::new(wr),
+        reader: TransportReader::Stream(Box::new(rd)),
+        writer: TransportWriter::Stream(Box::new(wr)),
         host_fingerprint: None,
         host_monitor: None,
         audio_spawner: None,
@@ -443,9 +570,15 @@ async fn connect_ssh(
     };
 
     let ssh_config = SshConfig {
-        // Large channel window keeps H.264/AV1 bursts from stalling on SSH window updates.
+        // Large channel window & buffer keep H.264/AV1 bursts from stalling when audio shares SSH.
         window_size: 16 * 1024 * 1024,
         maximum_packet_size: 32 * 1024,
+        channel_buffer_size: 256,
+        limits: Limits {
+            rekey_read_limit: SSH_REKEY_BYTES,
+            rekey_write_limit: SSH_REKEY_BYTES,
+            rekey_time_limit: Duration::from_secs(3600),
+        },
         nodelay: true,
         preferred,
         keepalive_interval: Some(Duration::from_secs(15)),
@@ -460,20 +593,34 @@ async fn connect_ssh(
         observed_fingerprint: observed_fingerprint.clone(),
     };
 
+    let socket = tokio::time::timeout(Duration::from_secs(20), TcpStream::connect((&*host, port)))
+        .await
+        .with_context(|| format!("SSH TCP connect timed out for {addr}"))?
+        .with_context(|| format!("SSH TCP connect failed for {addr}"))?;
+    socket.set_nodelay(true)?;
+    let buffered_stream = BufferedReadStream::new(socket, SSH_TCP_READ_BUF_BYTES);
+
     let mut session = tokio::time::timeout(
         Duration::from_secs(20),
-        client::connect(Arc::new(ssh_config), (&*host, port), handler),
+        client::connect_stream(Arc::new(ssh_config), buffered_stream, handler),
     )
     .await
-    .with_context(|| format!("SSH connect timed out for {addr}"))?
+    .with_context(|| format!("SSH handshake timed out for {addr}"))?
     .with_context(|| format!("SSH handshake failed for {addr}"))?;
 
     let mut authenticated = false;
 
     if let Some(pem) = private_key_pem.filter(|s| !s.trim().is_empty()) {
-        let pass = passphrase.filter(|s| !s.is_empty());
-        let key = decode_secret_key(pem, pass)
-            .context("failed to decode SSH private key (check format and passphrase)")?;
+        let pem_owned = pem.to_string();
+        let pass_owned = passphrase.filter(|s| !s.is_empty()).map(str::to_string);
+        // Decode off Tokio's async worker pool so bcrypt KDF on encrypted keys never stalls
+        // other active streaming windows.
+        let key = tokio::task::spawn_blocking(move || {
+            decode_secret_key(&pem_owned, pass_owned.as_deref())
+        })
+        .await
+        .context("SSH private key decode task failed")?
+        .context("failed to decode SSH private key (check format and passphrase)")?;
         let hash_alg = if key.algorithm().is_rsa() {
             session
                 .best_supported_rsa_hash()
@@ -543,13 +690,12 @@ async fn connect_ssh(
         .await
         .with_context(|| format!("failed to exec `{cmd}` on {host}"))?;
 
-    let stream = channel.into_stream();
-    let (rd, wr) = tokio::io::split(stream);
+    let (read_half, write_half) = channel.split();
     let fingerprint = observed_fingerprint.lock().ok().and_then(|g| g.clone());
 
     Ok(ConnectedTransport {
-        reader: Box::new(rd),
-        writer: Box::new(wr),
+        reader: TransportReader::Ssh(read_half),
+        writer: TransportWriter::Ssh(SshChannelWriter(Some(write_half))),
         host_fingerprint: fingerprint,
         host_monitor,
         audio_spawner: Some(SshAudioSpawner {

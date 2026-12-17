@@ -80,6 +80,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private val reconnectRunnables = HashMap<String, Runnable>()
     private val reconnectLabels = HashMap<String, String>()
     private val controlBarState = mutableStateOf(ControlBarUiState())
+    private val statsSummaryState = mutableStateOf("")
     private val launchScreenState = mutableStateOf(LaunchScreenUiState())
     private val activeBottomPanel = mutableStateOf(ActiveBottomPanel.NONE)
     private val resolutionSheetState = mutableStateOf(ResolutionSheetUiState())
@@ -235,6 +236,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         binding.augmentComposeView.setContent {
             SpatialControlAugment(
                 state = controlBarState.value,
+                statsSummaryState = statsSummaryState,
                 onSelectTab = { tabId ->
                     tabs.find { it.tabId == tabId }?.let { selectTab(it) }
                 },
@@ -856,8 +858,8 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         mainHandler.post {
             if (tab === activeTab && tab.state == ConnectionState.CONNECTED) {
                 val summary = tab.statsSummary()
-                if (controlBarState.value.statsSummary != summary) {
-                    controlBarState.value = controlBarState.value.copy(statsSummary = summary)
+                if (statsSummaryState.value != summary) {
+                    statsSummaryState.value = summary
                 }
             }
         }
@@ -1006,9 +1008,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         }
     }
 
-    override fun onTabAudioPcm(tab: SessionTab, pcm: ByteBuffer) {
+    override fun onTabAudioPcm(tab: SessionTab, pcm: ByteBuffer, length: Int) {
         if (tab === activeTab && tab.audioEnabled) {
-            audioPlayer.enqueue(pcm)
+            audioPlayer.enqueue(pcm, length)
         }
     }
 
@@ -1086,6 +1088,11 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             syncResolutionSheetState()
         }
 
+        val nextStats = if (isConnected) tab?.statsSummary().orEmpty() else ""
+        if (statsSummaryState.value != nextStats) {
+            statsSummaryState.value = nextStats
+        }
+
         controlBarState.value = ControlBarUiState(
             tabs = tabs.map { t ->
                 TabChipUi(
@@ -1096,7 +1103,6 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 )
             },
             hasActiveTab = tab != null,
-            statsSummary = tab?.statsSummary().orEmpty(),
             reconnectingBanner = reconnectBanner,
             isConnected = isConnected,
             resolutionLabel = resolutionLabel,

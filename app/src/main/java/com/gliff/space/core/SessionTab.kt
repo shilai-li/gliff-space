@@ -38,7 +38,7 @@ interface SessionTabListener {
     fun onTabCursorChanged(tab: SessionTab)
     fun onTabCursorMoved(tab: SessionTab, x: Double, y: Double, visible: Boolean)
     fun onTabClipboardText(tab: SessionTab, text: String)
-    fun onTabAudioPcm(tab: SessionTab, pcm: ByteBuffer)
+    fun onTabAudioPcm(tab: SessionTab, pcm: ByteBuffer, length: Int)
 }
 
 /**
@@ -172,7 +172,6 @@ class SessionTab(
                 )
                 geometry = geom
                 listener.onTabStreamConfig(this@SessionTab, geom)
-                listener.onTabStateChanged(this@SessionTab)
             }
 
             override fun onVideoFrame(
@@ -206,9 +205,9 @@ class SessionTab(
                 listener.onTabClipboardText(this@SessionTab, text)
             }
 
-            override fun onAudioPcm(pcm: ByteBuffer) {
+            override fun onAudioPcm(pcm: ByteBuffer, length: Int) {
                 if (audioEnabled) {
-                    listener.onTabAudioPcm(this@SessionTab, pcm)
+                    listener.onTabAudioPcm(this@SessionTab, pcm, length)
                 }
             }
 
@@ -353,7 +352,7 @@ class SessionTab(
             else -> "H264"
         }
         val pipe = if (serverPipeline.isNotEmpty()) "${serverPipeline.uppercase()}→$codecTag" else codecTag
-        return "${geometry.streamWidth}×${geometry.streamHeight} · %.0f fps · %.1f Mbps · %s".format(
+        return "${geometry.streamWidth}×${geometry.streamHeight} · %2.0f fps · %4.1f Mbps · %s".format(
             fps,
             mbit,
             pipe

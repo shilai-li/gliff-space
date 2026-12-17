@@ -10,7 +10,6 @@ import android.view.Surface
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Ultra-low-latency hardware H.264 decoder using Android `MediaCodec` rendering directly to a
@@ -39,8 +38,6 @@ class H264SurfaceDecoder(
     private var lastKeyframeRequestNs: Long = 0L
     private var consecutiveInputTimeouts: Int = 0
 
-    // Monotonic enqueue timestamp (us) for measuring real MediaCodec decode latency
-    private val lastQueuedNs = AtomicLong(0L)
     private var renderedFrames = 0L
 
     fun attachSurface(newSurface: Surface?) {
@@ -74,7 +71,7 @@ class H264SurfaceDecoder(
         extradata: ByteArray,
         mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC
     ) {
-        val needKeyframe = synchronized(lock) {
+        synchronized(lock) {
             val changed = (mimeType != configuredMime || width != configuredWidth || height != configuredHeight)
             configuredMime = mimeType
             configuredWidth = width
@@ -83,20 +80,16 @@ class H264SurfaceDecoder(
                 return
             }
             releaseCodecLocked()
+            // Wait for the keyframe that gliff-server emits right after StreamConfig without
+            // eagerly requesting a redundant second IDR; decodeFrame will immediately request
+            // one if a non-keyframe arrives first (lastKeyframeRequestNs == 0L).
             waitingForKeyframe = true
             lastKeyframeRequestNs = 0L
             consecutiveInputTimeouts = 0
             if (surface != null && width > 0 && height > 0) {
                 val (csd0, csd1) = extractCsd(mimeType, extradata)
                 initCodecLocked(mimeType, width, height, csd0, csd1)
-                lastKeyframeRequestNs = System.nanoTime()
-                true
-            } else {
-                false
             }
-        }
-        if (needKeyframe) {
-            onNeedKeyframe()
         }
     }
 
@@ -187,7 +180,6 @@ class H264SurfaceDecoder(
                             inputBuf.put(data)
                             data.reset()
                             val queueNs = System.nanoTime()
-                            lastQueuedNs.set(queueNs)
                             val flags = if (keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                             // Encode monotonic enqueue time in PTS so output thread can measure real decode ms
                             decoder.queueInputBuffer(inputIndex, 0, size, queueNs / 1000L, flags)
@@ -409,7 +401,7 @@ class H264SurfaceDecoder(
         val format = MediaFormat.createVideoFormat(mimeType, width, height)
         format.setInteger(
             MediaFormat.KEY_MAX_INPUT_SIZE,
-            (width * height).coerceAtLeast(1024 * 1024)
+            (width * height / 2).coerceIn(1024 * 1024, 4 * 1024 * 1024)
         )
         if (lowLatency) {
             format.setInteger(MediaFormat.KEY_PRIORITY, 0)
@@ -448,10 +440,10 @@ class H264SurfaceDecoder(
 
     companion object {
         private const val TAG = "H264SurfaceDecoder"
-        private const val INPUT_TIMEOUT_US = 33_000L
-        private const val OUTPUT_TIMEOUT_US = 10_000L
+        private const val INPUT_TIMEOUT_US = 10_000L
+        private const val OUTPUT_TIMEOUT_US = 200_000L
         private const val KEYFRAME_RETRY_NS = 500_000_000L
-        private const val MAX_INPUT_TIMEOUTS_BEFORE_RESET = 3
+        private const val MAX_INPUT_TIMEOUTS_BEFORE_RESET = 5
         private val lowLatencyDecoderCache = ConcurrentHashMap<String, String>()
 
         /**

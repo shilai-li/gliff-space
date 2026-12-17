@@ -713,6 +713,7 @@ dependencies = [
  "gliff-transport",
  "jni",
  "log",
+ "minicbor",
  "russh",
  "thiserror 2.0.21",
  "tokio",

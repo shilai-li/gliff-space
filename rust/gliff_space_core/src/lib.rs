@@ -105,14 +105,16 @@ pub fn spawn_session_with_audio(
     let (cmd_tx, cmd_rx) = unbounded_channel();
     let (fast_ack_tx, fast_ack_rx) = unbounded_channel();
     let (event_tx, event_rx) = unbounded_channel();
-    let (audio_tx, audio_rx) = channel(8);
+    let (audio_tx, audio_rx) = channel(3);
     let pending_video = Arc::new(AtomicUsize::new(0));
     let pending_for_task = Arc::clone(&pending_video);
+    let fast_ack_for_drop = fast_ack_tx.clone();
     let task = runtime().spawn(async move {
         run_session_with_audio(
             cfg,
             cmd_rx,
             Some(fast_ack_rx),
+            Some(fast_ack_for_drop),
             Some(pending_for_task),
             event_tx,
             Some(audio_tx),
