@@ -1,0 +1,33 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="v1-wing-l" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#F1E8FF"/>
+      <stop offset="100%" stop-color="#D7C3FC"/>
+    </linearGradient>
+    <linearGradient id="v1-wing-r" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#F1E8FF"/>
+      <stop offset="100%" stop-color="#D7C3FC"/>
+    </linearGradient>
+    <linearGradient id="v1-center" x1="12%" y1="0%" x2="88%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#F6F0FF"/>
+      <stop offset="100%" stop-color="#E2D4FE"/>
+    </linearGradient>
+    <linearGradient id="v1-bevel" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="v1-pill" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F5EEFF"/>
+      <stop offset="50%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E3D4FF"/>
+    </linearGradient>
+  </defs>
+  <path d="M174,352 Q174,324 202,329 L284,344 Q304,348 304,370 L304,638 Q304,660 284,664 L202,679 Q174,684 174,656 Z" fill="url(#v1-wing-l)"/>
+  <path d="M850,352 Q850,324 822,329 L740,344 Q720,348 720,370 L720,638 Q720,660 740,664 L822,679 Q850,684 850,656 Z" fill="url(#v1-wing-r)"/>
+  <rect x="318" y="306" width="388" height="394" rx="56" fill="url(#v1-center)"/>
+  <path d="M374,316 H650 A46,46 0 0,1 696,362 V374 A46,46 0 0,0 650,328 H374 A46,46 0 0,0 328,374 V362 A46,46 0 0,1 374,316 Z" fill="url(#v1-bevel)"/>
+  <rect x="390" y="732" width="244" height="38" rx="19" fill="url(#v1-pill)"/>
+</svg>

@@ -1,42 +1,36 @@
-<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <!-- Spatial headsets and desktop setups may not advertise a phone touchscreen -->
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />
-
     <application
-        android:name=".GliffApplication"
         android:allowBackup="false"
         android:hardwareAccelerated="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_spatial_launcher"
         android:label="@string/app_name"
+        android:name=".GliffApplication"
         android:resizeableActivity="true"
-        android:roundIcon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_spatial_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.GliffSpace"
         android:usesCleartextTraffic="true">
-
         <activity
-            android:name=".MainActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|fontScale"
             android:exported="true"
             android:hardwareAccelerated="true"
             android:launchMode="standard"
+            android:name=".MainActivity"
             android:resizeableActivity="true"
             android:screenOrientation="landscape"
             android:supportsPictureInPicture="false"
             android:windowSoftInputMode="adjustNothing">
-
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-
             <!-- PICO OS 6.3 Spatial Planar WindowContainer -->
             <meta-data
                 android:name="pico.spatial.windowcontainer.id"
@@ -64,23 +58,28 @@
             <meta-data
                 android:name="pico.spatial.windowcontainer.resizerestriction"
                 android:value="1" />
-            <!-- 1 = Auto-hide PICO system caption bar after 3 seconds -->
+            <!-- 0 = Keep PICO system caption bar (bottom app icon / handle) visible -->
             <meta-data
                 android:name="pico.spatial.windowcontainer.captionbar"
-                android:value="1" />
+                android:value="0" />
         </activity>
-
         <service
-            android:name=".input.GliffKeyCaptureService"
             android:exported="true"
             android:label="@string/key_capture_service_label"
+            android:name=".input.GliffKeyCaptureService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
             </intent-filter>
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_key_capture" />
         </service>
+        <meta-data
+            android:name="icon.3d.list"
+            android:resource="@array/icon_3d_list" />
+        <meta-data
+            android:name="icon.sdf.list"
+            android:resource="@array/icon_sdf_list" />
     </application>
 </manifest>

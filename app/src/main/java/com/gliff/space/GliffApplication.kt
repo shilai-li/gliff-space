@@ -23,7 +23,7 @@ private fun SpatialAppScope.registerWingContainer(side: WindowSide) {
             targetActivity = MainActivity::class.java
             enableMaterialBackground = false
             defaultResizeRestriction = ContainerResizeRestriction.UniformResizable
-            defaultCaptionBarType = CaptionBarType.AutomaticHide
+            defaultCaptionBarType = CaptionBarType.Default
             SpatialWindowSlotPlanner.peekRequestedSize(side)?.let { size ->
                 defaultSize = WindowContainerSize(
                     width = size.widthDp.dp,

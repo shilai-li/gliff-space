@@ -1,0 +1,1212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>gliff-space — Cloud Crystal × Omarchy Purple Spatial App Icon</title>
+<style>
+  :root {
+    --ink-primary: #1C1E21;
+    --ink-secondary: rgba(28, 30, 33, 0.72);
+    --ink-muted: rgba(28, 30, 33, 0.50);
+    --omarchy-purple: #7C3AED;
+    --omarchy-purple-bright: #9333EA;
+    --omarchy-purple-soft: rgba(124, 58, 237, 0.11);
+    --pico-blue: #2563EB;
+    --ok-green: #16A34A;
+    --glass-card: rgba(255, 255, 255, 0.78);
+    --glass-card-strong: rgba(255, 255, 255, 0.93);
+    --glass-border: rgba(255, 255, 255, 0.94);
+    --glass-shadow: 0 22px 54px rgba(36, 18, 78, 0.11), 0 2px 10px rgba(36, 18, 78, 0.05);
+    --divider: rgba(28, 30, 33, 0.11);
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", Roboto, sans-serif;
+    --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: var(--font-sans);
+    color: var(--ink-primary);
+    background:
+      radial-gradient(ellipse 80% 45% at 20% 0%, rgba(196, 181, 253, 0.34), transparent 62%),
+      radial-gradient(ellipse 70% 45% at 85% 5%, rgba(167, 139, 250, 0.24), transparent 60%),
+      linear-gradient(180deg, #E8E3FA 0%, #F1EFFB 42%, #F6F5FC 100%);
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Topbar matching design/{launch,index,panels}.html */
+  .topbar {
+    position: sticky; top: 0; z-index: 40;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; flex-wrap: wrap; padding: 13px 26px;
+    background: rgba(248, 246, 255, 0.80);
+    backdrop-filter: blur(22px) saturate(165%);
+    -webkit-backdrop-filter: blur(22px) saturate(165%);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.88);
+  }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .brand-mark {
+    width: 36px; height: 36px; border-radius: 50%;
+    overflow: hidden;
+    box-shadow: 0 6px 18px rgba(124, 58, 237, 0.30);
+    flex-shrink: 0;
+  }
+  .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.015em; }
+  .brand-sub { font-size: 12px; color: var(--ink-secondary); }
+
+  .nav-pills {
+    display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.54); border: 1px solid rgba(255, 255, 255, 0.88);
+  }
+  .nav-link {
+    text-decoration: none; color: var(--ink-secondary);
+    font-size: 12.5px; font-weight: 500; padding: 7px 14px; border-radius: 999px;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .nav-link:hover, .nav-link.active {
+    background: rgba(255, 255, 255, 0.96); color: var(--ink-primary);
+    box-shadow: 0 2px 8px rgba(36, 18, 78, 0.07);
+  }
+
+  .badge {
+    font-size: 11px; font-weight: 650; color: var(--omarchy-purple);
+    background: var(--omarchy-purple-soft);
+    border: 1px solid rgba(124, 58, 237, 0.24);
+    padding: 5px 12px; border-radius: 999px;
+  }
+
+  .page {
+    max-width: 1380px; margin: 0 auto; padding: 28px 24px 80px;
+    display: flex; flex-direction: column; gap: 26px;
+  }
+
+  .intro {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    gap: 18px; flex-wrap: wrap;
+  }
+  .eyebrow {
+    font-size: 11px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--omarchy-purple); margin-bottom: 4px;
+  }
+  .intro h1 { font-size: 26px; font-weight: 750; letter-spacing: -0.025em; margin-bottom: 6px; }
+  .intro p { font-size: 13.5px; color: var(--ink-secondary); max-width: 820px; line-height: 1.55; }
+
+  .toolbar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .toggle-btn {
+    appearance: none; border: 1px solid rgba(255, 255, 255, 0.94);
+    background: rgba(255, 255, 255, 0.74);
+    color: var(--ink-primary); font-family: var(--font-sans);
+    font-size: 12.5px; font-weight: 600;
+    padding: 8px 14px; border-radius: 999px; cursor: pointer;
+    box-shadow: 0 2px 8px rgba(36, 18, 78, 0.05);
+    transition: all 140ms ease;
+  }
+  .toggle-btn:hover { background: #fff; }
+  .toggle-btn.active {
+    background: linear-gradient(135deg, #8B5CF6, #6D28D9); color: #fff;
+    border-color: #7C3AED;
+    box-shadow: 0 6px 18px rgba(124, 58, 237, 0.28);
+  }
+
+  /* Swatch bar showing authentic Omarchy colors */
+  .palette-strip {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 12px 16px; border-radius: 18px;
+    background: rgba(255, 255, 255, 0.66);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    font-size: 12px; color: var(--ink-secondary);
+  }
+  .palette-strip strong { color: var(--ink-primary); margin-right: 4px; }
+  .swatch {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px 4px 6px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.85);
+    border: 1px solid rgba(28, 30, 33, 0.08);
+    font-family: var(--font-mono); font-size: 11px; color: var(--ink-primary);
+  }
+  .swatch-dot {
+    width: 14px; height: 14px; border-radius: 50%;
+    border: 1px solid rgba(0, 0, 0, 0.12);
+  }
+
+  /* Concept Selector Grid */
+  .concepts-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+  }
+  @media (max-width: 1020px) {
+    .concepts-grid { grid-template-columns: 1fr; }
+  }
+
+  .concept-card {
+    background: var(--glass-card);
+    backdrop-filter: blur(22px) saturate(160%);
+    -webkit-backdrop-filter: blur(22px) saturate(160%);
+    border: 1.5px solid var(--glass-border);
+    border-radius: 28px;
+    padding: 22px;
+    box-shadow: var(--glass-shadow);
+    display: flex; flex-direction: column; gap: 16px;
+    cursor: pointer;
+    transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+    position: relative;
+  }
+  .concept-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 26px 60px rgba(36, 18, 78, 0.14), 0 2px 10px rgba(36, 18, 78, 0.05);
+  }
+  .concept-card.selected {
+    border-color: var(--omarchy-purple);
+    background: var(--glass-card-strong);
+    box-shadow: 0 26px 62px rgba(124, 58, 237, 0.20), 0 0 0 3px rgba(124, 58, 237, 0.13);
+  }
+
+  .concept-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  }
+  .concept-tag {
+    font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+    padding: 4px 10px; border-radius: 999px;
+    background: rgba(28, 30, 33, 0.07); color: var(--ink-secondary);
+  }
+  .concept-tag.rec {
+    background: var(--omarchy-purple-soft); color: var(--omarchy-purple);
+  }
+  .concept-title { font-size: 17px; font-weight: 750; letter-spacing: -0.02em; margin-top: 6px; }
+  .concept-desc { font-size: 12.5px; color: var(--ink-secondary); line-height: 1.5; margin-top: 2px; }
+
+  /* 3D Spatial Parallax Stage */
+  .icon-stage {
+    height: 256px;
+    border-radius: 22px;
+    background:
+      radial-gradient(ellipse 85% 60% at 50% 16%, rgba(255, 255, 255, 0.72), transparent 70%),
+      linear-gradient(180deg, #D9D6F7 0%, #ECE8FA 54%, #EEE7DE 100%);
+    border: 1px solid rgba(255, 255, 255, 0.88);
+    display: grid; place-items: center;
+    perspective: 720px;
+    position: relative;
+    overflow: hidden;
+  }
+  .icon-stage.dark-preview {
+    background:
+      radial-gradient(ellipse 80% 55% at 50% 18%, rgba(167, 139, 250, 0.22), transparent 68%),
+      linear-gradient(180deg, #1A1B26 0%, #24283B 100%);
+    border-color: rgba(187, 154, 247, 0.25);
+  }
+  .stage-hint {
+    position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
+    font-size: 11px; font-weight: 600; color: rgba(28, 30, 33, 0.58);
+    background: rgba(255, 255, 255, 0.76); padding: 3px 10px; border-radius: 999px;
+    pointer-events: none; white-space: nowrap;
+  }
+  .icon-stage.dark-preview .stage-hint {
+    color: rgba(241, 245, 249, 0.82);
+    background: rgba(26, 27, 38, 0.74);
+  }
+
+  /* Interactive 3D Layered Icon Container */
+  .pico-3d-icon {
+    width: 174px; height: 174px;
+    position: relative;
+    transform-style: preserve-3d;
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+  }
+  .pico-3d-icon .icon-clip {
+    position: absolute; inset: 0;
+    border-radius: 50%;
+    overflow: hidden;
+    box-shadow:
+      0 22px 42px rgba(36, 18, 78, 0.28),
+      0 4px 12px rgba(36, 18, 78, 0.14),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.72);
+    transform-style: preserve-3d;
+  }
+  .pico-3d-icon.square-mode .icon-clip { border-radius: 30px; }
+  .pico-3d-icon .layer {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), filter 220ms ease;
+    pointer-events: none;
+  }
+  .pico-3d-icon .layer svg { width: 100%; height: 100%; display: block; }
+  .pico-3d-icon.hovered .layer-fg2 {
+    filter: drop-shadow(0 8px 10px rgba(36, 18, 78, 0.26));
+  }
+  .pico-3d-icon.hovered .layer-fg3 {
+    filter: drop-shadow(0 12px 14px rgba(36, 18, 78, 0.30));
+  }
+
+  /* Simulated PICO OS 6.3 SDF specular sheen on hover */
+  .pico-3d-icon .sdf-sheen {
+    position: absolute; inset: 0; border-radius: inherit;
+    background: radial-gradient(circle at var(--mx, 30%) var(--my, 25%), rgba(255, 255, 255, 0.45) 0%, rgba(255, 255, 255, 0.08) 40%, transparent 66%);
+    opacity: 0;
+    transition: opacity 200ms ease;
+    pointer-events: none;
+    mix-blend-mode: overlay;
+  }
+  .pico-3d-icon.hovered .sdf-sheen { opacity: 1; }
+
+  .mesh-overlay {
+    position: absolute; inset: 0; pointer-events: none;
+    opacity: 0; transition: opacity 180ms ease;
+  }
+  body.show-mesh .mesh-overlay { opacity: 1; }
+
+  .size-strip {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 14px; border-radius: 16px;
+    background: rgba(247, 245, 255, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+  }
+  .size-sample { display: flex; flex-direction: column; align-items: center; gap: 5px; }
+  .size-sample .mini-icon {
+    border-radius: 50%; overflow: hidden;
+    box-shadow: 0 4px 10px rgba(36, 18, 78, 0.18);
+  }
+  .size-sample span {
+    font-size: 10.5px; font-family: var(--font-mono); color: var(--ink-muted);
+  }
+
+  /* Section Cards */
+  .card {
+    background: var(--glass-card);
+    backdrop-filter: blur(22px) saturate(160%);
+    -webkit-backdrop-filter: blur(22px) saturate(160%);
+    border: 1px solid var(--glass-border);
+    border-radius: 28px;
+    padding: 24px 26px;
+    box-shadow: var(--glass-shadow);
+    display: flex; flex-direction: column; gap: 18px;
+  }
+  .card-head {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    gap: 14px; flex-wrap: wrap;
+  }
+  .card-head h2 { font-size: 18px; font-weight: 750; letter-spacing: -0.02em; }
+  .card-head p { font-size: 13px; color: var(--ink-secondary); margin-top: 3px; max-width: 780px; line-height: 1.5; }
+
+  /* Exploded 3-Layer Inspector */
+  .layers-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+  }
+  @media (max-width: 960px) {
+    .layers-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .layer-box {
+    background: rgba(255, 255, 255, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.94);
+    border-radius: 20px;
+    padding: 16px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .checker-frame {
+    aspect-ratio: 1 / 1;
+    border-radius: 16px;
+    background-image:
+      linear-gradient(45deg, #E5E7EB 25%, transparent 25%),
+      linear-gradient(-45deg, #E5E7EB 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #E5E7EB 75%),
+      linear-gradient(-45deg, transparent 75%, #E5E7EB 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
+    background-color: #F8FAFC;
+    border: 1px solid rgba(36, 18, 78, 0.08);
+    position: relative; overflow: hidden;
+    display: grid; place-items: center;
+  }
+  .checker-frame svg { width: 100%; height: 100%; display: block; }
+  .checker-frame.circular-mask::after {
+    content: "";
+    position: absolute; inset: 0;
+    border-radius: 50%;
+    box-shadow: 0 0 0 999px rgba(36, 18, 78, 0.14);
+    border: 1.5px dashed rgba(124, 58, 237, 0.55);
+    pointer-events: none;
+  }
+  .layer-meta { display: flex; flex-direction: column; gap: 4px; }
+  .layer-name { font-size: 13px; font-weight: 700; font-family: var(--font-mono); }
+  .layer-rule { font-size: 11.5px; color: var(--ink-secondary); line-height: 1.45; }
+  .pill-ok {
+    align-self: flex-start;
+    font-size: 10.5px; font-weight: 700;
+    padding: 3px 8px; border-radius: 999px;
+    background: var(--omarchy-purple-soft); color: var(--omarchy-purple);
+  }
+  .export-btn {
+    margin-top: auto;
+    appearance: none; border: 1px solid rgba(124, 58, 237, 0.24);
+    background: rgba(124, 58, 237, 0.08); color: var(--omarchy-purple);
+    font-family: var(--font-sans); font-size: 12px; font-weight: 650;
+    padding: 8px 12px; border-radius: 12px; cursor: pointer;
+    transition: all 140ms ease;
+  }
+  .export-btn:hover { background: var(--omarchy-purple); color: #fff; }
+
+  /* Beach Spatial Window Preview */
+  .spatial-scene {
+    border-radius: 24px;
+    padding: 28px 24px 34px;
+    background:
+      radial-gradient(ellipse 90% 55% at 50% 10%, rgba(255, 255, 255, 0.62) 0%, transparent 65%),
+      linear-gradient(180deg,
+        #7DB3E8 0%,
+        #A6CEF2 36%,
+        #D5E8F7 54%,
+        #5CA6BE 57%,
+        #7BBCCC 61%,
+        #E4DCCE 66%,
+        #EFEAE0 85%,
+        #E5DDD0 100%);
+    border: 1px solid rgba(255, 255, 255, 0.88);
+    display: grid;
+    grid-template-columns: 1.65fr 1fr;
+    gap: 26px;
+    align-items: end;
+  }
+  @media (max-width: 960px) {
+    .spatial-scene { grid-template-columns: 1fr; }
+  }
+
+  .win-col { display: flex; flex-direction: column; align-items: center; }
+  .desktop-win {
+    width: 100%; aspect-ratio: 16 / 10;
+    border-radius: 22px;
+    border: 2px solid rgba(187, 154, 247, 0.85);
+    background: linear-gradient(155deg, #1E1E2E 0%, #161622 100%);
+    box-shadow: 0 26px 56px rgba(15, 23, 42, 0.30);
+    overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .desktop-bar {
+    height: 22px; padding: 0 12px;
+    background: rgba(19, 20, 28, 0.92);
+    display: flex; align-items: center; justify-content: space-between;
+    font-family: var(--font-mono); font-size: 9.5px; color: #C0CAF5;
+  }
+  .desktop-body {
+    flex: 1; padding: 10px;
+    display: grid; grid-template-columns: 1.35fr 1fr; gap: 8px;
+  }
+  .pane {
+    border-radius: 10px;
+    background: rgba(36, 40, 59, 0.92);
+    border: 1px solid rgba(187, 154, 247, 0.25);
+    padding: 10px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .pane-line { height: 6px; border-radius: 99px; background: rgba(169, 177, 214, 0.24); }
+  .pane-line.purple { background: rgba(187, 154, 247, 0.72); width: 58%; }
+  .pane-line.blue { background: rgba(122, 162, 247, 0.62); width: 48%; }
+  .pane-line.green { background: rgba(158, 206, 106, 0.68); width: 42%; }
+
+  .pico-caption-slot {
+    margin-top: 14px;
+    display: flex; align-items: center; gap: 10px;
+    min-height: 36px;
+  }
+  .pico-caption-icon {
+    width: 34px; height: 34px; border-radius: 50%; overflow: hidden;
+    box-shadow: 0 6px 14px rgba(36, 18, 78, 0.30);
+  }
+  .gliff-augment-bar {
+    margin-top: 12px;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 7px 14px; border-radius: 999px;
+    background: rgba(248, 247, 255, 0.74);
+    backdrop-filter: blur(20px) saturate(160%);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+    font-size: 11.5px; font-weight: 600; color: var(--ink-primary);
+  }
+  .aug-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok-green); }
+  .aug-sep { width: 1px; height: 14px; background: rgba(28, 30, 33, 0.18); margin: 0 2px; }
+  .aug-item { padding: 4px 8px; border-radius: 999px; }
+  .aug-item.active { color: var(--pico-blue); }
+
+  /* PICO Dock preview */
+  .dock-bar {
+    display: inline-flex; align-items: center; gap: 14px;
+    padding: 12px 20px; border-radius: 999px;
+    background: rgba(248, 249, 255, 0.68);
+    backdrop-filter: blur(24px) saturate(170%);
+    border: 1px solid rgba(255, 255, 255, 0.90);
+    box-shadow: 0 16px 36px rgba(15, 23, 42, 0.18);
+  }
+  .dock-icon {
+    width: 48px; height: 48px; border-radius: 50%;
+    overflow: hidden;
+    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.18);
+    display: grid; place-items: center;
+    font-weight: 700; font-size: 18px;
+    transition: transform 160ms ease;
+  }
+  .dock-icon:hover { transform: translateY(-4px) scale(1.08); }
+  .dock-col {
+    display: flex; flex-direction: column; align-items: center; gap: 14px;
+  }
+  .scene-label {
+    margin-top: 10px;
+    font-size: 11.5px; font-weight: 600;
+    color: rgba(28, 30, 33, 0.72);
+    background: rgba(255, 255, 255, 0.78);
+    padding: 5px 12px; border-radius: 999px;
+    text-align: center;
+  }
+
+  /* Bottom compare row */
+  .compare-row {
+    display: flex; align-items: center; justify-content: space-around;
+    flex-wrap: wrap; gap: 20px; padding: 18px;
+    border-radius: 20px;
+    background: rgba(247, 245, 255, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.94);
+  }
+  .compare-item { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .compare-circle {
+    width: 108px; height: 108px; border-radius: 50%; overflow: hidden;
+    box-shadow: 0 14px 28px rgba(36, 18, 78, 0.22);
+  }
+  .compare-caption { font-size: 12.5px; font-weight: 700; }
+  .compare-sub { font-size: 11px; color: var(--ink-secondary); text-align: center; max-width: 185px; line-height: 1.4; }
+  .arrow-sep { font-size: 22px; color: var(--omarchy-purple); font-weight: 700; }
+  code {
+    font-family: var(--font-mono); font-size: 11.5px;
+    background: rgba(124, 58, 237, 0.08); padding: 1px 5px; border-radius: 5px;
+    color: #5B21B6;
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark" id="topbar-icon"></div>
+    <div>
+      <div class="brand-title">gliff-space · Cloud Crystal × Omarchy Purple</div>
+      <div class="brand-sub">Spatial Triptych · PICO OS 6.3 3-Layer 1024×1024 SDF Icon</div>
+    </div>
+  </div>
+  <nav class="nav-pills">
+    <a class="nav-link" href="launch.html">Launch</a>
+    <a class="nav-link" href="index.html">Windows</a>
+    <a class="nav-link" href="panels.html">Panels</a>
+    <a class="nav-link active" href="icon.html">App Icon</a>
+  </nav>
+  <span class="badge">Cloud Crystal · Omarchy Purple</span>
+</header>
+
+<main class="page">
+
+  <section class="intro">
+    <div>
+      <div class="eyebrow">Spatial Triptych · Omarchy Purple Edition</div>
+      <h1>Cloud Crystal Glass Meets Omarchy Purple</h1>
+      <p>
+        Three Cloud Crystal purple interpretations of your selected <strong>Spatial Triptych</strong> concept — crafted with
+        faceted crystalline glass depth, translucent-feeling solid bevels (100% SDF-safe, zero blurry edges), and authentic
+        Omarchy system hues (<code>#BB9AF7</code> Tokyo Night lavender, <code>#8A4AD7</code> / <code>#B363FF</code> Lupine violet,
+        <code>#CBA6F7</code> Catppuccin mauve, and <code>#9ECE6A</code> live stream green).
+      </p>
+    </div>
+    <div class="toolbar">
+      <button class="toggle-btn" id="btn-stage-bg" type="button">Stage: Daylight Glass</button>
+      <button class="toggle-btn" id="btn-mesh" type="button">Show PICO Mesh Guide</button>
+      <button class="toggle-btn" id="btn-shape" type="button">Mask: Circle (OS 6.3)</button>
+    </div>
+  </section>
+
+  <!-- Authentic Omarchy System Palette Reference -->
+  <div class="palette-strip">
+    <strong>Omarchy System Palette:</strong>
+    <span class="swatch"><span class="swatch-dot" style="background:#8A4AD7"></span>#8A4AD7 Lupine Violet</span>
+    <span class="swatch"><span class="swatch-dot" style="background:#B363FF"></span>#B363FF Bright Orchid</span>
+    <span class="swatch"><span class="swatch-dot" style="background:#BB9AF7"></span>#BB9AF7 Tokyo Lavender</span>
+    <span class="swatch"><span class="swatch-dot" style="background:#7AA2F7"></span>#7AA2F7 Tokyo Periwinkle</span>
+    <span class="swatch"><span class="swatch-dot" style="background:#CBA6F7"></span>#CBA6F7 Mauve Mark</span>
+    <span class="swatch"><span class="swatch-dot" style="background:#9ECE6A"></span>#9ECE6A Live Mint</span>
+  </div>
+
+  <!-- 3 Cloud Crystal Purple Variants of Spatial Triptych -->
+  <section class="concepts-grid" id="concepts-grid"></section>
+
+  <!-- Exploded 3-Layer Inspector -->
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <div class="eyebrow">Selected Variant · PICO OS 6.3 3-Layer Pipeline</div>
+        <h2 id="inspector-title">Variant 1 — Cloud Amethyst (3 Layers)</h2>
+        <p>
+          Ready for <code>pico-cli project icon create</code>: <strong>Layer 0</strong> (<code>icon_bg.png</code>, opaque faceted crystal backdrop) →
+          <strong>Layer 1</strong> (<code>icon_fg2.png</code>, sculpted Cloud Crystal triptych glass panels) →
+          <strong>Layer 2</strong> (<code>icon_fg3.png</code>, elevated Omarchy Hyprland workspace panes, crisp prompt, &amp; live status dot).
+        </p>
+      </div>
+      <button class="toggle-btn active" id="btn-export-all" type="button">Export All 3 PNGs (1024×1024)</button>
+    </div>
+    <div class="layers-grid" id="layers-grid"></div>
+  </section>
+
+  <!-- In-Headset Preview: Window Bottom Caption Bar + PICO Dock -->
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <div class="eyebrow">In-Headset Context · PICO OS 6.3</div>
+        <h2>Bottom Window Caption Icon &amp; PICO Dock Preview</h2>
+        <p>
+          See how the Cloud Crystal purple icon reads both at <strong>34px</strong> under the gliff-space window (with auto-hide disabled)
+          and alongside native PICO OS 6.3 daylight Cloud Crystal icons in the Dock.
+        </p>
+      </div>
+    </div>
+
+    <div class="spatial-scene">
+      <!-- Left: gliff-space window with visible bottom caption icon -->
+      <div class="win-col">
+        <div class="desktop-win">
+          <div class="desktop-bar">
+            <span>omarchy · hyprland · workspace 1</span>
+            <span>3072×1920 @ 60Hz</span>
+          </div>
+          <div class="desktop-body">
+            <div class="pane">
+              <div class="pane-line purple"></div>
+              <div class="pane-line" style="width: 82%"></div>
+              <div class="pane-line blue"></div>
+              <div class="pane-line green"></div>
+              <div class="pane-line" style="width: 74%"></div>
+            </div>
+            <div class="pane">
+              <div class="pane-line" style="width: 64%"></div>
+              <div class="pane-line purple" style="width: 52%"></div>
+              <div class="pane-line" style="width: 86%"></div>
+              <div class="pane-line blue" style="width: 44%"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="pico-caption-slot">
+          <div class="pico-caption-icon" id="scene-gliff-icon"></div>
+        </div>
+
+        <div class="gliff-augment-bar">
+          <span class="aug-dot"></span>
+          <span>omarchy-host</span>
+          <span class="aug-sep"></span>
+          <span class="aug-item">Res</span>
+          <span class="aug-item">KB</span>
+          <span class="aug-item active">Super ✓</span>
+          <span class="aug-item active">Audio ✓</span>
+          <span class="aug-item">New Window</span>
+        </div>
+
+        <div class="scene-label">Bottom system caption icon (captionbar = 0) + floating Augment bar</div>
+      </div>
+
+      <!-- Right: PICO OS 6.3 Dock Preview -->
+      <div class="dock-col">
+        <div class="dock-bar">
+          <div class="dock-icon" style="background:linear-gradient(145deg,#F8FAFC,#CBD5E1);color:#334155;" title="Settings">⚙</div>
+          <div class="dock-icon" style="background:linear-gradient(145deg,#60A5FA,#2563EB);color:#fff;" title="Browser">◎</div>
+          <div class="dock-icon" id="dock-gliff-icon" title="gliff-space"></div>
+          <div class="dock-icon" style="background:linear-gradient(145deg,#FDE68A,#F59E0B);color:#fff;" title="Files">▤</div>
+          <div class="dock-icon" style="background:linear-gradient(145deg,#4ADE80,#16A34A);color:#FEF08A;" title="Music">♪</div>
+        </div>
+        <div class="scene-label">PICO OS 6.3 Cloud Crystal Dock (48px)</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Before vs After -->
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <div class="eyebrow">Evolution</div>
+        <h2>Blue Draft → Omarchy Purple Cloud Crystal</h2>
+      </div>
+    </div>
+    <div class="compare-row">
+      <div class="compare-item">
+        <div class="compare-circle">
+          <svg viewBox="0 0 108 108" xmlns="http://www.w3.org/2000/svg">
+            <path fill="#141923" d="M0,0h108v108h-108z"/>
+            <path fill="#1F293A" d="M0,70 L108,38 L108,108 L0,108 Z"/>
+            <path fill="none" stroke="#7AA2F7" stroke-width="5" d="M26,32 h56 a4,4 0 0,1 4,4 v36 a4,4 0 0,1 -4,4 h-56 a4,4 0 0,1 -4,-4 v-36 a4,4 0 0,1 4,-4 z"/>
+            <path fill="#3FB950" d="M34,44 h18 v12 h-18 z"/>
+            <path fill="#7AA2F7" d="M56,44 h18 v22 h-18 z"/>
+            <path fill="#BB9AF7" d="M34,60 h18 v6 h-18 z"/>
+          </svg>
+        </div>
+        <div class="compare-caption">Original App Icon</div>
+        <div class="compare-sub">Flat dark #141923 adaptive XML</div>
+      </div>
+      <div class="arrow-sep">→</div>
+      <div class="compare-item">
+        <div class="compare-circle" id="after-compare-circle"></div>
+        <div class="compare-caption" id="after-compare-title">Variant 1 — Cloud Amethyst</div>
+        <div class="compare-sub">Cloud Crystal faceted glass × Omarchy purple · 3-layer 1024×1024 SDF</div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+const CONCEPTS = [
+  {
+    id: 'cloud-amethyst',
+    tag: 'Recommended',
+    isRec: true,
+    title: 'Variant 1 — Cloud Amethyst',
+    desc: 'Luminous faceted amethyst-violet crystal backdrop (#C4B5FD → #8A4AD7 → #4A2FD0) with crisp frosted-white crystal wings, elevated Omarchy violet & periwinkle workspace panes, and a Tokyo Night mint beacon.',
+    layers: {
+      bg: `
+        <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="v1-bg" x1="14%" y1="6%" x2="86%" y2="94%">
+              <stop offset="0%" stop-color="#D4B8FF"/>
+              <stop offset="40%" stop-color="#9055F5"/>
+              <stop offset="76%" stop-color="#6B34DC"/>
+              <stop offset="100%" stop-color="#4323A8"/>
+            </linearGradient>
+            <radialGradient id="v1-aura" cx="42%" cy="24%" r="62%">
+              <stop offset="0%" stop-color="#F5EBFF" stop-opacity="0.72"/>
+              <stop offset="45%" stop-color="#C49BFF" stop-opacity="0.28"/>
+              <stop offset="100%" stop-color="#4323A8" stop-opacity="0"/>
+            </radialGradient>
+            <linearGradient id="v1-facet-top" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+              <stop offset="100%" stop-color="#E9D5FF" stop-opacity="0.02"/>
+            </linearGradient>
+            <linearGradient id="v1-horizon" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.20"/>
+              <stop offset="100%" stop-color="#2E1065" stop-opacity="0.34"/>
+            </linearGradient>
+          </defs>
+          <rect width="1024" height="1024" fill="url(#v1-bg)"/>
+          <rect width="1024" height="1024" fill="url(#v1-aura)"/>
+          <!-- Cloud Crystal diagonal prismatic refraction facets -->
+          <polygon points="0,0 740,0 320,660 0,460" fill="url(#v1-facet-top)"/>
+          <polygon points="620,0 1024,0 1024,520 420,280" fill="#FFFFFF" fill-opacity="0.10"/>
+          <!-- Delicate spatial optical rings -->
+          <circle cx="512" cy="512" r="408" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="4"/>
+          <circle cx="512" cy="512" r="306" fill="none" stroke="#F3E8FF" stroke-opacity="0.16" stroke-width="3"/>
+          <!-- Soft curved spatial horizon shelf -->
+          <path d="M0,694 Q512,626 1024,694 L1024,1024 L0,1024 Z" fill="url(#v1-horizon)"/>
+        </svg>
+      `,
+      fg2: `
+        <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="v1-wing-l" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#FFFFFF"/>
+              <stop offset="55%" stop-color="#F1E8FF"/>
+              <stop offset="100%" stop-color="#D7C3FC"/>
+            </linearGradient>
+            <linearGradient id="v1-wing-r" x1="100%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#FFFFFF"/>
+              <stop offset="55%" stop-color="#F1E8FF"/>
+              <stop offset="100%" stop-color="#D7C3FC"/>
+            </linearGradient>
+            <linearGradient id="v1-center" x1="12%" y1="0%" x2="88%" y2="100%">
+              <stop offset="0%" stop-color="#FFFFFF"/>
+              <stop offset="55%" stop-color="#F6F0FF"/>
+              <stop offset="100%" stop-color="#E2D4FE"/>
+            </linearGradient>
+            <linearGradient id="v1-bevel" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#FFFFFF"/>
+              <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+            </linearGradient>
+            <linearGradient id="v1-pill" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="#F5EEFF"/>
+              <stop offset="50%" stop-color="#FFFFFF"/>
+              <stop offset="100%" stop-color="#E3D4FF"/>
+            </linearGradient>
+          </defs>
+          <!-- Left frosted Cloud Crystal wing monitor -->
+          <path d="M174,352 Q174,324 202,329 L284,344 Q304,348 304,370 L304,638 Q304,660 284,664 L202,679 Q174,684 174,656 Z" fill="url(#v1-wing-l)"/>
+          <!-- Right frosted Cloud Crystal wing monitor -->
+          <path d="M850,352 Q850,324 822,329 L740,344 Q720,348 720,370 L720,638 Q720,660 740,664 L822,679 Q850,684 850,656 Z" fill="url(#v1-wing-r)"/>
+          <!-- Center Cloud Crystal main planar display -->
+          <rect x="318" y="306" width="388" height="394" rx="56" fill="url(#v1-center)"/>
+          <!-- Crisp crystalline specular edge highlight inside top of center panel -->
+          <path d="M374,316 H650 A46,46 0 0,1 696,362 V374 A46,46 0 0,0 650,328 H374 A46,46 0 0,0 328,374 V362 A46,46 0 0,1 374,316 Z" fill="url(#v1-bevel)"/>
+          <!-- Floating Cloud Crystal bottom Augment pill -->
+          <rect x="390" y="732" width="244" height="38" rx="19" fill="url(#v1-pill)"/>
+        </svg>
+      `,
+      fg3: `
+        <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="v1-tile-main" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#8B5CF6"/>
+              <stop offset="55%" stop-color="#6D28D9"/>
+              <stop offset="100%" stop-color="#4C1D95"/>
+            </linearGradient>
+            <linearGradient id="v1-tile-top" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#C084FC"/>
+              <stop offset="100%" stop-color="#8A4AD7"/>
+            </linearGradient>
+            <linearGradient id="v1-tile-bot" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#7AA2F7"/>
+              <stop offset="100%" stop-color="#5B4CF0"/>
+            </linearGradient>
+            <linearGradient id="v1-mint" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#A6E3A1"/>
+              <stop offset="100%" stop-color="#22C55E"/>
+            </linearGradient>
+          </defs>
+          <!-- Subtle crystalline tile outlines on left & right wings -->
+          <rect x="206" y="388" width="66" height="122" rx="16" fill="#B794F6"/>
+          <rect x="206" y="528" width="66" height="96" rx="16" fill="#C4B5FD"/>
+          <rect x="752" y="388" width="66" height="236" rx="16" fill="#B794F6"/>
+          <!-- Primary Hyprland workspace pane -->
+          <rect x="356" y="348" width="176" height="310" rx="30" fill="url(#v1-tile-main)"/>
+          <!-- Right-top Orchid crystal pane -->
+          <rect x="554" y="348" width="114" height="176" rx="28" fill="url(#v1-tile-top)"/>
+          <!-- Right-bottom Tokyo Periwinkle pane -->
+          <rect x="554" y="546" width="114" height="112" rx="28" fill="url(#v1-tile-bot)"/>
+          <!-- Clean crisp Omarchy terminal prompt >_ -->
+          <path d="M402,456 L450,494 L402,532" fill="none" stroke="#FFFFFF" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="464" y="522" width="40" height="18" rx="9" fill="#DDD6FE"/>
+          <!-- Live connected dot + subtle glass dots in bottom Augment pill -->
+          <circle cx="422" cy="751" r="10.5" fill="url(#v1-mint)"/>
+          <rect x="448" y="745" width="72" height="12" rx="6" fill="#8B5CF6"/>
+          <rect x="534" y="745" width="38" height="12" rx="6" fill="#C4B5FD"/>
+          <rect x="582" y="745" width="24" height="12" rx="6" fill="#C4B5FD"/>
+        </svg>
+      `
+    }
+  },
+  {
+    id: 'crystal-mist',
+    tag: 'Daylight Glass',
+    isRec: false,
+    title: 'Variant 2 — Crystal Mist (Lupine Light)',
+    desc: 'Ultra-native PICO OS 6.3 Daylight Cloud Crystal: bright frosted porcelain-lavender backdrop (#FAF7FF → #C9B2FF) paired with rich sculpted Omarchy Lupine violet display frames and luminous white crystal panes.',
+    layers: {
+      bg: `
+        <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="v2-bg" x1="16%" y1="6%" x2="84%" y2="94%">
+              <stop offset="0%" stop-color="#FCFAFF"/>
+              <stop offset="46%" stop-color="#ECE2FF"/>
+              <stop offset="100%" stop-color="#C7AEFF"/>
+            </linearGradient>
+            <radialGradient id="v2-glow" cx="34%" cy="22%" r="64%">
+              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+              <stop offset="60%" stop-color="#F3EBFF" stop-opacity="0.35"/>
+              <stop offset="100%" stop-color="#C4B5FD" stop-opacity="0"/>
+            </radialGradient>
+            <linearGradient id="v2-prism" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+              <stop offset="100%" stop-color="#A78BFA" stop-opacity="0.14"/>
+            </linearGradient>
+          </defs>
+          <rect width="1024" height="1024" fill="url(#v2-bg)"/>
+          <rect width="1024" height="1024" fill="url(#v2-glow)"/>
+          <!-- Cloud Crystal sunlit glass prism facets -->
+          <polygon points="0,0 720,0 310,640 0,420" fill="url(#v2-prism)"/>
+          <circle cx="512" cy="512" r="414" fill="none" stroke="#FFFFFF" stroke-width="10" stroke-opacity="0.82"/>
+          <circle cx="512" cy="512" r="320" fill="none" stroke="#8A4AD7" stroke-opacity="0.14" stroke-width="3"/>
+          <path d="M0,704 Q512,638 1024,704 L1024,1024 L0,1024 Z" fill="#B594FA" fill-opacity="0.24"/>
+        </svg>
+      `,
+      fg2: `
+        <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="v2-wing" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#A855F7"/>
+              <stop offset="100%" stop-color="#6D28D9"/>
+            </linearGradient>
+            <linearGradient id="v2-center" x1="12%" y1="0%" x2="88%" y2="100%">
+              <stop offset="0%" stop-color="#8A4AD7"/>
+              <stop offset="52%" stop-color="#6D28D9"/>
+              <stop offset="100%" stop-color="#4A2FD0"/>
+            </linearGradient>
+            <linearGradient id="v2-pill" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="#7C3AED"/>
+              <stop offset="100%" stop-color="#5B21B6"/>
+            </linearGradient>
+          </defs>
+          <!-- Left rich Lupine violet crystal wing -->
+          <path d="M174,352 Q174,324 202,329 L284,344 Q304,348 304,370 L304,638 Q304,660 284,664 L202,679 Q174,684 174,656 Z" fill="url(#v2-wing)"/>
+          <!-- Right rich Lupine violet crystal wing -->
+          <path d="M850,352 Q850,324 822,329 L740,344 Q720,348 720,370 L720,638 Q720,660 740,664 L822,679 Q850,684 850,656 Z" fill="url(#v2-wing)"/>
+          <!-- Center royal violet planar chassis -->
+          <rect x="318" y="306" width="388" height="394" rx="56" fill="url(#v2-center)"/>
+          <!-- Floating bottom Augment pill -->
+          <rect x="390" y="732" width="244" height="38" rx="19" fill="url(#v2-pill)"/>
+        </svg>
+      `,
+      fg3: `
+        <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="v2-pane-w" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#FFFFFF"/>
+              <stop offset="100%" stop-color="#F3ECFF"/>
+            </linearGradient>
+            <linearGradient id="v2-pane-lav" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#E9D5FF"/>
+              <stop offset="100%" stop-color="#C4B5FD"/>
+            </linearGradient>
+          </defs>
+          <!-- Wing inner frost details -->
+          <rect x="206" y="388" width="66" height="236" rx="16" fill="#E9D5FF"/>
+          <rect x="752" y="388" width="66" height="236" rx="16" fill="#E9D5FF"/>
+          <!-- Primary pure white crystal workspace pane -->
+          <rect x="356" y="348" width="176" height="310" rx="30" fill="url(#v2-pane-w)"/>
+          <!-- Top-right orchid frost pane -->
+          <rect x="554" y="348" width="114" height="176" rx="28" fill="url(#v2-pane-lav)"/>
+          <!-- Bottom-right bright magenta-lavender pane -->
+          <rect x="554" y="546" width="114" height="112" rx="28" fill="#B363FF"/>
+          <!-- Crisp violet terminal prompt >_ inside pure white crystal pane -->
+          <path d="M402,456 L450,494 L402,532" fill="none" stroke="#6D28D9" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="464" y="522" width="40" height="18" rx="9" fill="#A855F7"/>
+          <!-- Mint live dot + white status pills in Augment bar -->
+          <circle cx="422" cy="751" r="10.5" fill="#4ADE80"/>
+          <rect x="448" y="745" width="78" height="12" rx="6" fill="#FFFFFF"/>
+          <rect x="538" y="745" width="62" height="12" rx="6" fill="#DDD6FE"/>
+        </svg>
+      `
+    }
+  },
+  {
+    id: 'tokyo-iris',
+    tag: 'Omarchy Tokyo Night',
+    isRec: false,
+    title: 'Variant 3 — Tokyo Iris Crystal',
+    desc: 'Directly inspired by Omarchy\'s iconic Tokyo Night palette: luminous iris-indigo crystal sky (#A78BFA → #6366F1 → #3730A3) with crisp white-lavender wings and Tokyo Night purple (#BB9AF7), blue (#7AA2F7) & cyan (#0DB9D7) panes.',
+    layers: {
+      bg: `
+        <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="v3-bg" x1="12%" y1="8%" x2="88%" y2="92%">
+              <stop offset="0%" stop-color="#BB9AF7"/>
+              <stop offset="45%" stop-color="#6F67E8"/>
+              <stop offset="100%" stop-color="#35318F"/>
+            </linearGradient>
+            <radialGradient id="v3-glow" cx="50%" cy="26%" r="60%">
+              <stop offset="0%" stop-color="#E9DDFF" stop-opacity="0.65"/>
+              <stop offset="52%" stop-color="#8B7CF6" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="#35318F" stop-opacity="0"/>
+            </radialGradient>
+            <linearGradient id="v3-horizon" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#7AA2F7" stop-opacity="0.24"/>
+              <stop offset="100%" stop-color="#1E1B4B" stop-opacity="0.38"/>
+            </linearGradient>
+          </defs>
+          <rect width="1024" height="1024" fill="url(#v3-bg)"/>
+          <rect width="1024" height="1024" fill="url(#v3-glow)"/>
+          <!-- Prismatic Cloud Crystal light band -->
+          <polygon points="0,0 680,0 260,640 0,480" fill="#FFFFFF" fill-opacity="0.18"/>
+          <circle cx="512" cy="512" r="404" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="4"/>
+          <circle cx="512" cy="512" r="300" fill="none" stroke="#C0CAF5" stroke-opacity="0.18" stroke-width="3"/>
+          <path d="M0,694 Q512,626 1024,694 L1024,1024 L0,1024 Z" fill="url(#v3-horizon)"/>
+        </svg>
+      `,
+      fg2: `
+        <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="v3-wing" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#FFFFFF"/>
+              <stop offset="100%" stop-color="#D7DDFD"/>
+            </linearGradient>
+            <linearGradient id="v3-center" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#FFFFFF"/>
+              <stop offset="60%" stop-color="#F2F4FF"/>
+              <stop offset="100%" stop-color="#DCE1FE"/>
+            </linearGradient>
+          </defs>
+          <!-- Left Cloud Crystal wing -->
+          <path d="M174,352 Q174,324 202,329 L284,344 Q304,348 304,370 L304,638 Q304,660 284,664 L202,679 Q174,684 174,656 Z" fill="url(#v3-wing)"/>
+          <!-- Right Cloud Crystal wing -->
+          <path d="M850,352 Q850,324 822,329 L740,344 Q720,348 720,370 L720,638 Q720,660 740,664 L822,679 Q850,684 850,656 Z" fill="url(#v3-wing)"/>
+          <!-- Center Cloud Crystal planar display -->
+          <rect x="318" y="306" width="388" height="394" rx="56" fill="url(#v3-center)"/>
+          <!-- Bottom Augment pill -->
+          <rect x="390" y="732" width="244" height="38" rx="19" fill="#EEF0FF"/>
+        </svg>
+      `,
+      fg3: `
+        <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="v3-main" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#5B5CE6"/>
+              <stop offset="100%" stop-color="#3B2F99"/>
+            </linearGradient>
+            <linearGradient id="v3-top" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#BB9AF7"/>
+              <stop offset="100%" stop-color="#8B5CF6"/>
+            </linearGradient>
+            <linearGradient id="v3-bot" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#38BDF8"/>
+              <stop offset="100%" stop-color="#0DB9D7"/>
+            </linearGradient>
+          </defs>
+          <!-- Wing inner panes -->
+          <rect x="206" y="388" width="66" height="236" rx="16" fill="#A5B4FC"/>
+          <rect x="752" y="388" width="66" height="122" rx="16" fill="#C4B5FD"/>
+          <rect x="752" y="528" width="66" height="96" rx="16" fill="#A5B4FC"/>
+          <!-- Primary Tokyo Indigo pane -->
+          <rect x="356" y="348" width="176" height="310" rx="30" fill="url(#v3-main)"/>
+          <!-- Top-right Tokyo Lavender pane (#BB9AF7) -->
+          <rect x="554" y="348" width="114" height="176" rx="28" fill="url(#v3-top)"/>
+          <!-- Bottom-right Tokyo Bright Cyan pane (#0DB9D7) -->
+          <rect x="554" y="546" width="114" height="112" rx="28" fill="url(#v3-bot)"/>
+          <!-- Crisp prompt >_ -->
+          <path d="M402,456 L450,494 L402,532" fill="none" stroke="#FFFFFF" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="464" y="522" width="40" height="18" rx="9" fill="#BB9AF7"/>
+          <!-- Tokyo Night green live indicator (#9ECE6A / #4ADE80) -->
+          <circle cx="422" cy="751" r="10.5" fill="#4ADE80"/>
+          <rect x="448" y="745" width="76" height="12" rx="6" fill="#6366F1"/>
+          <rect x="536" y="745" width="64" height="12" rx="6" fill="#BB9AF7"/>
+        </svg>
+      `
+    }
+  }
+];
+
+const MESH_SVG = `
+  <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+    <circle cx="512" cy="512" r="508" fill="none" stroke="#EF4444" stroke-width="6" stroke-dasharray="18 14"/>
+    <circle cx="512" cy="512" r="420" fill="none" stroke="#F59E0B" stroke-width="5" stroke-dasharray="14 10"/>
+    <circle cx="512" cy="512" r="320" fill="none" stroke="#10B981" stroke-width="5" stroke-dasharray="12 10"/>
+    <line x1="512" y1="0" x2="512" y2="1024" stroke="#7C3AED" stroke-opacity="0.35" stroke-width="3"/>
+    <line x1="0" y1="512" x2="1024" y2="512" stroke="#7C3AED" stroke-opacity="0.35" stroke-width="3"/>
+  </svg>
+`;
+
+let selectedId = 'cloud-amethyst';
+let squareMask = false;
+let darkStage = false;
+
+function compositeSvgHtml(concept) {
+  return `
+    <div style="position:relative;width:100%;height:100%;">
+      <div style="position:absolute;inset:0;">${concept.layers.bg}</div>
+      <div style="position:absolute;inset:0;">${concept.layers.fg2}</div>
+      <div style="position:absolute;inset:0;">${concept.layers.fg3}</div>
+    </div>
+  `;
+}
+
+function renderConcepts() {
+  const grid = document.getElementById('concepts-grid');
+  grid.innerHTML = '';
+
+  CONCEPTS.forEach(c => {
+    const card = document.createElement('article');
+    card.className = 'concept-card' + (c.id === selectedId ? ' selected' : '');
+    card.innerHTML = `
+      <div class="concept-head">
+        <div>
+          <span class="concept-tag ${c.isRec ? 'rec' : ''}">${c.tag}</span>
+          <div class="concept-title">${c.title}</div>
+        </div>
+        <span class="concept-tag">${c.id === selectedId ? 'Selected ✓' : 'Select'}</span>
+      </div>
+      <div class="icon-stage ${darkStage ? 'dark-preview' : ''}">
+        <div class="pico-3d-icon ${squareMask ? 'square-mode' : ''}" data-concept="${c.id}">
+          <div class="icon-clip">
+            <div class="layer layer-bg">${c.layers.bg}</div>
+            <div class="layer layer-fg2">${c.layers.fg2}</div>
+            <div class="layer layer-fg3">${c.layers.fg3}</div>
+            <div class="sdf-sheen"></div>
+            <div class="mesh-overlay">${MESH_SVG}</div>
+          </div>
+        </div>
+        <div class="stage-hint">Hover to preview 3D Z-layer parallax</div>
+      </div>
+      <p class="concept-desc">${c.desc}</p>
+      <div class="size-strip">
+        ${[64, 44, 34, 24].map(sz => `
+          <div class="size-sample">
+            <div class="mini-icon" style="width:${sz}px;height:${sz}px;${squareMask ? 'border-radius:22%' : ''}">
+              ${compositeSvgHtml(c)}
+            </div>
+            <span>${sz}px</span>
+          </div>
+        `).join('')}
+      </div>
+    `;
+
+    card.addEventListener('click', () => {
+      selectedId = c.id;
+      renderAll();
+    });
+
+    const stage = card.querySelector('.icon-stage');
+    const icon3d = card.querySelector('.pico-3d-icon');
+    const fg2 = card.querySelector('.layer-fg2');
+    const fg3 = card.querySelector('.layer-fg3');
+
+    stage.addEventListener('mousemove', (e) => {
+      const rect = stage.getBoundingClientRect();
+      const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
+      const rotY = nx * 16;
+      const rotX = -ny * 16;
+      icon3d.classList.add('hovered');
+      icon3d.style.transform = `rotateX(${rotX}deg) rotateY(${rotY}deg) scale(1.06)`;
+      icon3d.style.setProperty('--mx', `${((nx + 1) * 50).toFixed(1)}%`);
+      icon3d.style.setProperty('--my', `${((ny + 1) * 50).toFixed(1)}%`);
+      fg2.style.transform = `translate3d(${nx * 6}px, ${ny * 6}px, 18px)`;
+      fg3.style.transform = `translate3d(${nx * 12}px, ${ny * 12}px, 34px)`;
+    });
+
+    stage.addEventListener('mouseleave', () => {
+      icon3d.classList.remove('hovered');
+      icon3d.style.transform = 'rotateX(0deg) rotateY(0deg) scale(1)';
+      fg2.style.transform = 'translate3d(0, 0, 0)';
+      fg3.style.transform = 'translate3d(0, 0, 0)';
+    });
+
+    grid.appendChild(card);
+  });
+}
+
+function renderInspector() {
+  const c = CONCEPTS.find(x => x.id === selectedId);
+  document.getElementById('inspector-title').textContent = `${c.title} — Exploded 3-Layer Breakdown`;
+
+  const grid = document.getElementById('layers-grid');
+  grid.innerHTML = '';
+
+  const items = [
+    {
+      key: 'bg',
+      file: 'icon_bg.png',
+      badge: 'Layer 0 · Required',
+      rule: '100% opaque Cloud Crystal purple backdrop with prismatic facets. Non-black for optimal PICO OS 6.3 SDF lighting.',
+      svg: c.layers.bg
+    },
+    {
+      key: 'fg2',
+      file: 'icon_fg2.png',
+      badge: 'Layer 1 · Required',
+      rule: 'Sculpted triptych display frames + floating Augment pill. Crisp hard edges, true alpha transparency outside.',
+      svg: c.layers.fg2
+    },
+    {
+      key: 'fg3',
+      file: 'icon_fg3.png',
+      badge: 'Layer 2 · Optional',
+      rule: 'Elevated Omarchy Hyprland tiling panes, terminal prompt, & live mint beacon — lifts highest on gaze hover.',
+      svg: c.layers.fg3
+    },
+    {
+      key: 'composite',
+      file: 'ic_spatial_launcher.png',
+      badge: 'Composite Fallback',
+      rule: '2D composite preview auto-synthesized by pico-cli project icon create alongside SDF assets.',
+      svg: null
+    }
+  ];
+
+  items.forEach(item => {
+    const box = document.createElement('div');
+    box.className = 'layer-box';
+    box.innerHTML = `
+      <div class="checker-frame ${squareMask ? '' : 'circular-mask'}">
+        ${item.svg ? item.svg : compositeSvgHtml(c)}
+        <div class="mesh-overlay">${MESH_SVG}</div>
+      </div>
+      <div class="layer-meta">
+        <span class="pill-ok">${item.badge}</span>
+        <div class="layer-name">${item.file}</div>
+        <div class="layer-rule">${item.rule}</div>
+      </div>
+      <button class="export-btn" type="button">Download ${item.file}</button>
+    `;
+    box.querySelector('.export-btn').addEventListener('click', () => {
+      exportLayerPng(c, item.key, `${c.id}_${item.file}`);
+    });
+    grid.appendChild(box);
+  });
+}
+
+function renderContextAndCompare() {
+  const c = CONCEPTS.find(x => x.id === selectedId);
+  document.getElementById('topbar-icon').innerHTML = compositeSvgHtml(c);
+  document.getElementById('scene-gliff-icon').innerHTML = compositeSvgHtml(c);
+  document.getElementById('dock-gliff-icon').innerHTML = compositeSvgHtml(c);
+  document.getElementById('after-compare-circle').innerHTML = compositeSvgHtml(c);
+  document.getElementById('after-compare-title').textContent = c.title;
+}
+
+function renderAll() {
+  renderConcepts();
+  renderInspector();
+  renderContextAndCompare();
+}
+
+function svgToImage(svgText) {
+  return new Promise((resolve, reject) => {
+    const blob = new Blob([svgText.trim()], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = (err) => { URL.revokeObjectURL(url); reject(err); };
+    img.src = url;
+  });
+}
+
+async function exportLayerPng(concept, key, filename) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 1024;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, 1024, 1024);
+
+  const keys = key === 'composite' ? ['bg', 'fg2', 'fg3'] : [key];
+  for (const k of keys) {
+    const img = await svgToImage(concept.layers[k]);
+    ctx.drawImage(img, 0, 0, 1024, 1024);
+  }
+
+  const a = document.createElement('a');
+  a.download = filename;
+  a.href = canvas.toDataURL('image/png');
+  a.click();
+}
+
+document.getElementById('btn-stage-bg').addEventListener('click', (e) => {
+  darkStage = !darkStage;
+  e.currentTarget.textContent = darkStage ? 'Stage: Omarchy Dark' : 'Stage: Daylight Glass';
+  e.currentTarget.classList.toggle('active', darkStage);
+  renderConcepts();
+});
+
+document.getElementById('btn-mesh').addEventListener('click', (e) => {
+  document.body.classList.toggle('show-mesh');
+  e.currentTarget.classList.toggle('active');
+});
+
+document.getElementById('btn-shape').addEventListener('click', (e) => {
+  squareMask = !squareMask;
+  e.currentTarget.textContent = squareMask ? 'Mask: Rounded Square' : 'Mask: Circle (OS 6.3)';
+  e.currentTarget.classList.toggle('active', squareMask);
+  renderAll();
+});
+
+document.getElementById('btn-export-all').addEventListener('click', async () => {
+  const c = CONCEPTS.find(x => x.id === selectedId);
+  await exportLayerPng(c, 'bg', `${c.id}_icon_bg.png`);
+  await exportLayerPng(c, 'fg2', `${c.id}_icon_fg2.png`);
+  await exportLayerPng(c, 'fg3', `${c.id}_icon_fg3.png`);
+});
+
+renderAll();
+</script>
+</body>
+</html>

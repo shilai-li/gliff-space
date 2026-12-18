@@ -1,0 +1,30 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="v1-bg" x1="14%" y1="6%" x2="86%" y2="94%">
+      <stop offset="0%" stop-color="#D4B8FF"/>
+      <stop offset="40%" stop-color="#9055F5"/>
+      <stop offset="76%" stop-color="#6B34DC"/>
+      <stop offset="100%" stop-color="#4323A8"/>
+    </linearGradient>
+    <radialGradient id="v1-aura" cx="42%" cy="24%" r="62%">
+      <stop offset="0%" stop-color="#F5EBFF" stop-opacity="0.72"/>
+      <stop offset="45%" stop-color="#C49BFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#4323A8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="v1-facet-top" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#E9D5FF" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="v1-horizon" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#2E1065" stop-opacity="0.34"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#v1-bg)"/>
+  <rect width="1024" height="1024" fill="url(#v1-aura)"/>
+  <polygon points="0,0 740,0 320,660 0,460" fill="url(#v1-facet-top)"/>
+  <polygon points="620,0 1024,0 1024,520 420,280" fill="#FFFFFF" fill-opacity="0.10"/>
+  <circle cx="512" cy="512" r="408" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="4"/>
+  <circle cx="512" cy="512" r="306" fill="none" stroke="#F3E8FF" stroke-opacity="0.16" stroke-width="3"/>
+  <path d="M0,694 Q512,626 1024,694 L1024,1024 L0,1024 Z" fill="url(#v1-horizon)"/>
+</svg>
