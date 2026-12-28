@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">gliff-space</string>
+    <string name="app_name">Gliff Space</string>
     <string name="add_host">+ Host</string>
     <string name="new_window">New Window</string>
     <string name="capture_mouse">Capture</string>
@@ -13,12 +13,12 @@
     <string name="save_and_connect">Save &amp; Connect</string>
     <string name="save">Save</string>
     <string name="import_key">Import Key File</string>
-    <string name="empty_title">gliff-space for PICO</string>
+    <string name="empty_title">Gliff Space for PICO</string>
     <string name="empty_subtitle">Stream a remote Hyprland desktop (gliff-server --headless) as a resizable spatial window.</string>
     <string name="capture_hint">Pointer captured — press Shift+Esc to release</string>
     <string name="released_hint">Input released — click desktop to resume Super shortcuts</string>
-    <string name="key_capture_service_label">gliff-space Super Key Capture</string>
-    <string name="key_capture_service_description">Forwards hardware keyboard shortcuts (Super+Space, Super+Enter, Alt+Tab) to the remote Hyprland desktop while gliff-space is focused.</string>
+    <string name="key_capture_service_label">Gliff Space Super Key Capture</string>
+    <string name="key_capture_service_description">Forwards hardware keyboard shortcuts (Super+Space, Super+Enter, Alt+Tab) to the remote Hyprland desktop while Gliff Space is focused.</string>
     <string name="keys_enable">Super</string>
     <string name="keys_active">Super ✓</string>
     <string name="keys_paused">Super Off</string>
@@ -27,5 +27,8 @@
     <string name="keyboard_hard_kb_hint">Physical keyboard detected — disconnect it or enable "Show virtual keyboard" in PICO Settings if hidden</string>
     <string name="audio_on">Audio ✓</string>
     <string name="audio_muted">Muted</string>
-    <string name="keys_enable_hint">Enable "gliff-space Super Key Capture" in Accessibility so Super+Space / Super+Enter go to Hyprland</string>
+    <string name="mic_on">Mic ✓</string>
+    <string name="mic_off">Mic</string>
+    <string name="mic_permission_hint">Grant microphone permission to stream Gliff Space Mic to Omarchy</string>
+    <string name="keys_enable_hint">Enable "Gliff Space Super Key Capture" in Accessibility so Super+Space / Super+Enter go to Hyprland</string>
 </resources>

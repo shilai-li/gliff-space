@@ -162,6 +162,7 @@ async fn tcp_connect_dev_stream_round_trip() {
         max_height: 2160,
         auto_ack_frames: true,
         monitor_placement: None,
+        prefer_444: false,
     };
 
     let (handle, mut events) = spawn_session(cfg);

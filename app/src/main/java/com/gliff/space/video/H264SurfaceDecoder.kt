@@ -31,9 +31,18 @@ class H264SurfaceDecoder(
     private var drainThread: Thread? = null
     private val drainRunning = AtomicBoolean(false)
 
+    // Dual420 (AVC444) auxiliary decoder + GPU recombine renderer (active only when chroma == "dual420")
+    private var dual420Renderer: Dual420SurfaceRenderer? = null
+    private var auxCodec: MediaCodec? = null
+    private var auxDrainThread: Thread? = null
+    private val auxDrainRunning = AtomicBoolean(false)
+
     private var configuredMime: String = MediaFormat.MIMETYPE_VIDEO_AVC
+    private var configuredDual420: Boolean = false
     private var configuredWidth: Int = 0
     private var configuredHeight: Int = 0
+    private var lastExtradata: ByteArray = ByteArray(0)
+    private var lastAuxExtradata: ByteArray = ByteArray(0)
     private var waitingForKeyframe: Boolean = true
     private var lastKeyframeRequestNs: Long = 0L
     private var consecutiveInputTimeouts: Int = 0
@@ -49,7 +58,7 @@ class H264SurfaceDecoder(
             lastKeyframeRequestNs = 0L
             consecutiveInputTimeouts = 0
             if (newSurface != null && configuredWidth > 0 && configuredHeight > 0) {
-                initCodecLocked(configuredMime, configuredWidth, configuredHeight, null, null)
+                initPipelineLocked(configuredMime, configuredWidth, configuredHeight, lastExtradata, lastAuxExtradata)
                 lastKeyframeRequestNs = System.nanoTime()
                 true
             } else {
@@ -62,21 +71,32 @@ class H264SurfaceDecoder(
     }
 
     /**
-     * Update stream codec and dimensions from `ServerMsg::StreamConfig`.
-     * Only resets the `MediaCodec` instance when codec or coded `(width, height)` changes.
+     * Update stream codec, chroma mode, and dimensions from `ServerMsg::StreamConfig`.
+     * Only resets the `MediaCodec` pipeline when codec, chroma mode, or coded `(width, height)` changes.
      */
     fun onStreamConfig(
         width: Int,
         height: Int,
         extradata: ByteArray,
-        mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC
+        mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC,
+        dual420: Boolean = false,
+        auxExtradata: ByteArray = ByteArray(0)
     ) {
         synchronized(lock) {
-            val changed = (mimeType != configuredMime || width != configuredWidth || height != configuredHeight)
+            val changed = (
+                mimeType != configuredMime ||
+                    dual420 != configuredDual420 ||
+                    width != configuredWidth ||
+                    height != configuredHeight
+                )
             configuredMime = mimeType
+            configuredDual420 = dual420
             configuredWidth = width
             configuredHeight = height
+            lastExtradata = extradata
+            lastAuxExtradata = auxExtradata
             if (!changed && codec != null) {
+                dual420Renderer?.updateStreamSize(width, height)
                 return
             }
             releaseCodecLocked()
@@ -87,8 +107,7 @@ class H264SurfaceDecoder(
             lastKeyframeRequestNs = 0L
             consecutiveInputTimeouts = 0
             if (surface != null && width > 0 && height > 0) {
-                val (csd0, csd1) = extractCsd(mimeType, extradata)
-                initCodecLocked(mimeType, width, height, csd0, csd1)
+                initPipelineLocked(mimeType, width, height, extradata, auxExtradata)
             }
         }
     }
@@ -100,19 +119,23 @@ class H264SurfaceDecoder(
         width: Int,
         height: Int,
         extradata: ByteArray,
-        mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC
+        mimeType: String = MediaFormat.MIMETYPE_VIDEO_AVC,
+        dual420: Boolean = false,
+        auxExtradata: ByteArray = ByteArray(0)
     ) {
         val needKeyframe = synchronized(lock) {
             releaseCodecLocked()
             configuredMime = mimeType
+            configuredDual420 = dual420
             configuredWidth = width
             configuredHeight = height
+            lastExtradata = extradata
+            lastAuxExtradata = auxExtradata
             waitingForKeyframe = true
             lastKeyframeRequestNs = 0L
             consecutiveInputTimeouts = 0
             if (surface != null && width > 0 && height > 0) {
-                val (csd0, csd1) = extractCsd(mimeType, extradata)
-                initCodecLocked(mimeType, width, height, csd0, csd1)
+                initPipelineLocked(mimeType, width, height, extradata, auxExtradata)
                 lastKeyframeRequestNs = System.nanoTime()
                 true
             } else {
@@ -125,13 +148,15 @@ class H264SurfaceDecoder(
     }
 
     /**
-     * Submit an Annex B H.264 access unit from a direct [ByteBuffer] into `MediaCodec` with zero
-     * intermediate heap allocation. Output rendering happens immediately on `gliff-mc-out`.
-     *
-     * @return `true` if the frame was accepted into `MediaCodec`, `false` if dropped (in which
-     * case keyframe recovery is triggered and the caller should skip sending `FrameAck`).
+     * Submit an Annex B access unit (and optional `Dual420` auxiliary chroma access unit) from
+     * direct [ByteBuffer]s into `MediaCodec` with zero intermediate heap allocation.
      */
-    fun decodeFrame(ptsUs: Long, keyframe: Boolean, data: ByteBuffer): Boolean {
+    fun decodeFrame(
+        ptsUs: Long,
+        keyframe: Boolean,
+        data: ByteBuffer,
+        auxData: ByteBuffer? = null
+    ): Boolean {
         val size = data.remaining()
         if (size <= 0) return false
         var requestKey = false
@@ -151,16 +176,18 @@ class H264SurfaceDecoder(
                     return@synchronized
                 }
                 if (codec == null) {
-                    val (csd0, csd1) = extractCsd(configuredMime, copyBuffer(data))
-                    initCodecLocked(configuredMime, configuredWidth, configuredHeight, csd0, csd1)
+                    val mainBytes = copyBuffer(data)
+                    val auxBytes = if (auxData != null && auxData.remaining() > 0) copyBuffer(auxData) else lastAuxExtradata
+                    initPipelineLocked(configuredMime, configuredWidth, configuredHeight, mainBytes, auxBytes)
                 }
                 waitingForKeyframe = false
                 lastKeyframeRequestNs = 0L
             }
 
             val decoder = codec ?: run {
-                val (csd0, csd1) = extractCsd(configuredMime, copyBuffer(data))
-                if (!initCodecLocked(configuredMime, configuredWidth, configuredHeight, csd0, csd1)) {
+                val mainBytes = copyBuffer(data)
+                val auxBytes = if (auxData != null && auxData.remaining() > 0) copyBuffer(auxData) else lastAuxExtradata
+                if (!initPipelineLocked(configuredMime, configuredWidth, configuredHeight, mainBytes, auxBytes)) {
                     return@synchronized
                 }
                 codec ?: return@synchronized
@@ -169,30 +196,12 @@ class H264SurfaceDecoder(
             if (!activeSurface.isValid) return false
 
             try {
-                val inputIndex = decoder.dequeueInputBuffer(INPUT_TIMEOUT_US)
-                if (inputIndex >= 0) {
-                    consecutiveInputTimeouts = 0
-                    val inputBuf = decoder.getInputBuffer(inputIndex)
-                    if (inputBuf != null) {
-                        inputBuf.clear()
-                        if (inputBuf.capacity() >= size) {
-                            data.mark()
-                            inputBuf.put(data)
-                            data.reset()
-                            val queueNs = System.nanoTime()
-                            val flags = if (keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                            // Encode monotonic enqueue time in PTS so output thread can measure real decode ms
-                            decoder.queueInputBuffer(inputIndex, 0, size, queueNs / 1000L, flags)
-                            accepted = true
-                        } else {
-                            Log.w(TAG, "Frame ${size}B exceeds input buffer ${inputBuf.capacity()}B")
-                            decoder.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
-                            waitingForKeyframe = true
-                            lastKeyframeRequestNs = nowNs
-                            requestKey = true
-                        }
-                    }
-                } else {
+                // Use one shared monotonic PTS for both main and aux decoders so Dual420SurfaceRenderer
+                // can pair matching frames cleanly and decode-latency logging stays accurate.
+                val pairPtsUs = System.nanoTime() / 1000L
+                val flags = if (keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                val mainAccepted = queueAccessUnit(decoder, data, pairPtsUs, flags)
+                if (!mainAccepted) {
                     consecutiveInputTimeouts++
                     Log.w(
                         TAG,
@@ -207,6 +216,20 @@ class H264SurfaceDecoder(
                     if (lastKeyframeRequestNs == 0L || nowNs - lastKeyframeRequestNs >= KEYFRAME_RETRY_NS) {
                         lastKeyframeRequestNs = nowNs
                         requestKey = true
+                    }
+                } else {
+                    consecutiveInputTimeouts = 0
+                    accepted = true
+                    val auxDec = auxCodec
+                    if (auxDec != null && auxData != null && auxData.remaining() > 0) {
+                        if (!queueAccessUnit(auxDec, auxData, pairPtsUs, flags)) {
+                            Log.w(TAG, "Aux MediaCodec input busy; requesting keyframe to resync 4:4:4 pair")
+                            waitingForKeyframe = true
+                            if (lastKeyframeRequestNs == 0L || nowNs - lastKeyframeRequestNs >= KEYFRAME_RETRY_NS) {
+                                lastKeyframeRequestNs = nowNs
+                                requestKey = true
+                            }
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -223,6 +246,30 @@ class H264SurfaceDecoder(
             onNeedKeyframe()
         }
         return accepted
+    }
+
+    private fun queueAccessUnit(
+        decoder: MediaCodec,
+        data: ByteBuffer,
+        ptsUs: Long,
+        flags: Int
+    ): Boolean {
+        val size = data.remaining()
+        if (size <= 0) return true
+        val inputIndex = decoder.dequeueInputBuffer(INPUT_TIMEOUT_US)
+        if (inputIndex < 0) return false
+        val inputBuf = decoder.getInputBuffer(inputIndex) ?: return false
+        inputBuf.clear()
+        if (inputBuf.capacity() >= size) {
+            data.mark()
+            inputBuf.put(data)
+            data.reset()
+            decoder.queueInputBuffer(inputIndex, 0, size, ptsUs, flags)
+            return true
+        }
+        Log.w(TAG, "Frame ${size}B exceeds input buffer ${inputBuf.capacity()}B")
+        decoder.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
+        return false
     }
 
     private fun copyBuffer(buf: ByteBuffer): ByteArray {
@@ -273,15 +320,62 @@ class H264SurfaceDecoder(
         return resolved
     }
 
-    private fun initCodecLocked(
+    private fun initPipelineLocked(
+        mimeType: String,
+        width: Int,
+        height: Int,
+        mainExtradata: ByteArray,
+        auxExtradata: ByteArray
+    ): Boolean {
+        val displaySurface = surface ?: return false
+        if (!displaySurface.isValid) return false
+
+        val (mainCsd0, mainCsd1) = extractCsd(mimeType, mainExtradata)
+        if (configuredDual420) {
+            val renderer = Dual420SurfaceRenderer(displaySurface, width, height)
+            if (renderer.start()) {
+                val mainSurf = renderer.mainInputSurface
+                val auxSurf = renderer.auxInputSurface
+                if (mainSurf != null && auxSurf != null) {
+                    val mainDec = createAndStartCodec(mimeType, width, height, mainCsd0, mainCsd1, mainSurf, "main")
+                    val (auxCsd0, auxCsd1) = extractCsd(mimeType, auxExtradata)
+                    val auxDec = if (mainDec != null) {
+                        createAndStartCodec(mimeType, width, height, auxCsd0, auxCsd1, auxSurf, "aux")
+                    } else null
+                    if (mainDec != null && auxDec != null) {
+                        dual420Renderer = renderer
+                        codec = mainDec
+                        auxCodec = auxDec
+                        drainThread = startDrainThread(mainDec, drainRunning, "gliff-mc-out", logMetrics = true)
+                        auxDrainThread = startDrainThread(auxDec, auxDrainRunning, "gliff-mc-aux", logMetrics = false)
+                        Log.i(TAG, "Dual420 4:4:4 hardware pipeline active ($mimeType ${width}x${height})")
+                        return true
+                    }
+                    runCatching { mainDec?.stop(); mainDec?.release() }
+                    runCatching { auxDec?.stop(); auxDec?.release() }
+                }
+                renderer.release()
+            }
+            Log.w(TAG, "Dual420 GPU pipeline unavailable; falling back to main 4:2:0 direct surface")
+        }
+
+        val directDec = createAndStartCodec(mimeType, width, height, mainCsd0, mainCsd1, displaySurface, "direct")
+            ?: return false
+        codec = directDec
+        drainThread = startDrainThread(directDec, drainRunning, "gliff-mc-out", logMetrics = true)
+        return true
+    }
+
+    private fun createAndStartCodec(
         mimeType: String,
         width: Int,
         height: Int,
         csd0: ByteArray?,
-        csd1: ByteArray?
-    ): Boolean {
-        val activeSurface = surface ?: return false
-        if (!activeSurface.isValid) return false
+        csd1: ByteArray?,
+        targetSurface: Surface,
+        role: String
+    ): MediaCodec? {
+        if (!targetSurface.isValid) return null
 
         val preferredLowLatency = findLowLatencyHardwareDecoder(mimeType)
         val configs = listOf(
@@ -302,33 +396,36 @@ class H264SurfaceDecoder(
                 var candidate: MediaCodec? = null
                 try {
                     candidate = factory()
-                    candidate.configure(format, activeSurface, null, 0)
+                    candidate.configure(format, targetSurface, null, 0)
                     candidate.start()
-                    codec = candidate
-                    startDrainThreadLocked(candidate)
                     Log.i(
                         TAG,
-                        "MediaCodec started ($mimeType ${width}x${height}, codec=$codecLabel, profile=$profileLabel)"
+                        "MediaCodec[$role] started ($mimeType ${width}x${height}, codec=$codecLabel, profile=$profileLabel)"
                     )
-                    return true
+                    return candidate
                 } catch (e: Exception) {
-                    Log.w(TAG, "MediaCodec configure failed ($codecLabel/$profileLabel): ${e.message}")
+                    Log.w(TAG, "MediaCodec[$role] configure failed ($codecLabel/$profileLabel): ${e.message}")
                     runCatching { candidate?.release() }
                 }
             }
         }
-        Log.e(TAG, "Failed to initialize MediaCodec decoder for $mimeType")
-        return false
+        Log.e(TAG, "Failed to initialize MediaCodec[$role] decoder for $mimeType")
+        return null
     }
 
-    private fun startDrainThreadLocked(decoder: MediaCodec) {
-        drainRunning.set(true)
+    private fun startDrainThread(
+        decoder: MediaCodec,
+        runningFlag: AtomicBoolean,
+        threadName: String,
+        logMetrics: Boolean
+    ): Thread {
+        runningFlag.set(true)
         val t = Thread(
             {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
                 val info = MediaCodec.BufferInfo()
                 val nextInfo = MediaCodec.BufferInfo()
-                while (drainRunning.get()) {
+                while (runningFlag.get()) {
                     try {
                         val outIndex = decoder.dequeueOutputBuffer(info, OUTPUT_TIMEOUT_US)
                         when {
@@ -339,7 +436,7 @@ class H264SurfaceDecoder(
                                 var latestIdx = outIndex
                                 var latestSize = info.size
                                 var latestPtsUs = info.presentationTimeUs
-                                while (drainRunning.get()) {
+                                while (runningFlag.get()) {
                                     val nextIdx = decoder.dequeueOutputBuffer(nextInfo, 0)
                                     if (nextIdx >= 0) {
                                         decoder.releaseOutputBuffer(latestIdx, false)
@@ -355,7 +452,7 @@ class H264SurfaceDecoder(
                                 }
                                 val render = latestSize > 0
                                 decoder.releaseOutputBuffer(latestIdx, render)
-                                if (render) {
+                                if (render && logMetrics) {
                                     renderedFrames++
                                     if (renderedFrames == 1L || renderedFrames % 120L == 0L) {
                                         val decodeMs = (System.nanoTime() / 1000L - latestPtsUs) / 1000.0
@@ -374,19 +471,19 @@ class H264SurfaceDecoder(
                         // Expected during codec stop/release
                         break
                     } catch (e: Exception) {
-                        if (drainRunning.get()) {
-                            Log.w(TAG, "MediaCodec output drain error", e)
+                        if (runningFlag.get()) {
+                            Log.w(TAG, "MediaCodec output drain error ($threadName)", e)
                         }
                         break
                     }
                 }
             },
-            "gliff-mc-out"
+            threadName
         )
         t.priority = Thread.MAX_PRIORITY
         t.isDaemon = true
         t.start()
-        drainThread = t
+        return t
     }
 
     private fun buildFormat(
@@ -425,17 +522,32 @@ class H264SurfaceDecoder(
 
     private fun releaseCodecLocked() {
         drainRunning.set(false)
+        auxDrainRunning.set(false)
         val c = codec
         codec = null
+        val ac = auxCodec
+        auxCodec = null
         val t = drainThread
         drainThread = null
+        val at = auxDrainThread
+        auxDrainThread = null
         if (c != null) {
             runCatching { c.stop() }
             runCatching { c.release() }
         }
+        if (ac != null) {
+            runCatching { ac.stop() }
+            runCatching { ac.release() }
+        }
         if (t != null && t !== Thread.currentThread()) {
             runCatching { t.join(200) }
         }
+        if (at != null && at !== Thread.currentThread()) {
+            runCatching { at.join(200) }
+        }
+        val r = dual420Renderer
+        dual420Renderer = null
+        r?.release()
     }
 
     companion object {

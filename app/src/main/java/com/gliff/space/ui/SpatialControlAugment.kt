@@ -74,6 +74,10 @@ data class ControlBarUiState(
     val showAudio: Boolean = false,
     val audioLabel: String = "Audio",
     val audioEnabled: Boolean = false,
+    val showMic: Boolean = false,
+    val micLabel: String = "Mic",
+    val micEnabled: Boolean = false,
+    val showOmarchy: Boolean = false,
     val captureLabel: String = "Capture",
     val pointerCaptured: Boolean = false,
     val leftWingOpen: Boolean = false,
@@ -127,6 +131,8 @@ fun SpatialControlAugment(
     onToggleStickyModifier: (Int) -> Unit,
     onKeysClick: () -> Unit,
     onAudioClick: () -> Unit,
+    onMicClick: () -> Unit,
+    onOmarchyClick: () -> Unit,
     onCaptureClick: () -> Unit,
     onConfigClick: () -> Unit,
     onAddHostClick: () -> Unit,
@@ -182,6 +188,8 @@ fun SpatialControlAugment(
                             onKeyboardClick = onKeyboardClick,
                             onKeysClick = onKeysClick,
                             onAudioClick = onAudioClick,
+                            onMicClick = onMicClick,
+                            onOmarchyClick = onOmarchyClick,
                             onCaptureClick = onCaptureClick,
                             onConfigClick = onConfigClick,
                             onAddHostClick = onAddHostClick,
@@ -201,7 +209,7 @@ private fun CollapsedBar(
     statsSummaryState: State<String>,
     onExpand: () -> Unit
 ) {
-    val activeLabel = state.tabs.firstOrNull { it.isActive }?.label ?: "Gliff"
+    val activeLabel = state.tabs.firstOrNull { it.isActive }?.label ?: "Gliff Space"
     val hoverGroup = remember { SpatialHoverEffectGroup.obtain() }
     val shape = RoundedCornerShape(32.dp)
     Box(
@@ -353,6 +361,8 @@ private fun ExpandedBar(
     onKeyboardClick: () -> Unit,
     onKeysClick: () -> Unit,
     onAudioClick: () -> Unit,
+    onMicClick: () -> Unit,
+    onOmarchyClick: () -> Unit,
     onCaptureClick: () -> Unit,
     onConfigClick: () -> Unit,
     onAddHostClick: () -> Unit,
@@ -421,6 +431,20 @@ private fun ExpandedBar(
                     label = state.audioLabel,
                     active = state.audioEnabled,
                     onClick = onAudioClick
+                )
+            }
+            if (state.showMic) {
+                EyeHoverPill(
+                    label = state.micLabel,
+                    active = state.micEnabled,
+                    onClick = onMicClick
+                )
+            }
+            if (state.showOmarchy) {
+                EyeHoverPill(
+                    label = "Omarchy",
+                    active = state.activePanel == ActiveBottomPanel.OMARCHY,
+                    onClick = onOmarchyClick
                 )
             }
             EyeHoverPill(

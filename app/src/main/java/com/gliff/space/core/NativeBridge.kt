@@ -11,15 +11,23 @@ interface SessionCallback {
     fun onConnected(outputName: String, headless: Boolean, serverPipeline: String)
     fun onStreamConfig(
         codecMime: String,
+        chromaMode: String,
         width: Int,
         height: Int,
         viewWidth: Int,
         viewHeight: Int,
         scaleMilli: Int,
         fpsCap: Int,
-        extradata: ByteArray
+        extradata: ByteArray,
+        auxExtradata: ByteArray
     )
-    fun onVideoFrame(frameId: Long, ptsUs: Long, keyframe: Boolean, data: ByteBuffer): Boolean
+    fun onVideoFrame(
+        frameId: Long,
+        ptsUs: Long,
+        keyframe: Boolean,
+        data: ByteBuffer,
+        auxData: ByteBuffer?
+    ): Boolean
     fun onCursorShape(
         id: Int,
         width: Int,
@@ -30,8 +38,10 @@ interface SessionCallback {
     )
     fun onCursorPos(x: Double, y: Double, shapeId: Int, visible: Boolean)
     fun onClipboardText(text: String)
+    fun onClipboardImage(mime: String, data: ByteArray)
     fun onAudioPcm(pcm: ByteBuffer, length: Int)
-    fun onStats(fps: Float, mbit: Float)
+    fun onStats(fps: Float, mbit: Float, rttMs: Float)
+    fun onActionFeedback(message: String)
     fun onError(code: Int, message: String, fatal: Boolean)
     fun onClosed()
 }
@@ -51,6 +61,7 @@ object NativeBridge {
         initScale: Float,
         maxWidth: Int,
         maxHeight: Int,
+        prefer444: Boolean,
         callback: SessionCallback
     ): Long
 
@@ -70,6 +81,7 @@ object NativeBridge {
         maxHeight: Int,
         monitorSide: String,
         anchorOutput: String,
+        prefer444: Boolean,
         callback: SessionCallback
     ): Long
 
@@ -88,8 +100,12 @@ object NativeBridge {
     )
     external fun nativeSendRequestKeyframe(handle: Long)
     external fun nativeSendClipboardText(handle: Long, text: String)
+    external fun nativeSendClipboardImage(handle: Long, mime: String, data: ByteArray)
     external fun nativeSetVideoActive(handle: Long, active: Boolean)
     external fun nativeSetAudioEnabled(handle: Long, enabled: Boolean)
+    external fun nativeSetMicEnabled(handle: Long, enabled: Boolean)
+    external fun nativeSendMicPcm(handle: Long, pcm: ByteArray, length: Int)
+    external fun nativeRunHyprAction(handle: Long, action: String)
     external fun nativeDisconnect(handle: Long)
     external fun nativeDestroy(handle: Long)
 }

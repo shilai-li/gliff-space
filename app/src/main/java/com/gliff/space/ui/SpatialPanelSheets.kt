@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gliff.space.core.DeskLayoutPreset
 import com.gliff.space.core.HostProfile
 import com.gliff.space.core.RemoteCommandUtils
 import com.gliff.space.core.ResolutionMode
@@ -79,6 +80,7 @@ import kotlin.math.abs
 enum class ActiveBottomPanel {
     NONE,
     RESOLUTION,
+    OMARCHY,
     EDIT_HOST,
     ADD_HOST
 }
@@ -196,11 +198,31 @@ data class ResolutionSheetUiState(
     val activeSummary: String = "3072×1920 @ 2×"
 )
 
+data class OmarchySheetUiState(
+    val codecLabel: String = "H.264",
+    val chromaLabel: String = "4:2:0",
+    val pipelineLabel: String = "GPU",
+    val resolutionLabel: String = "—",
+    val fps: Float = 0f,
+    val mbit: Float = 0f,
+    val rttMs: Float = 0f,
+    val prefer444: Boolean = true,
+    val hardware444Supported: Boolean = true,
+    val deskLayout: DeskLayoutPreset = DeskLayoutPreset.SINGLE,
+    val isSsh: Boolean = true,
+    val isHeadless: Boolean = true,
+    val leftWingOpen: Boolean = false,
+    val rightWingOpen: Boolean = false
+)
+
 data class HostEditorSheetState(
     val sessionNonce: Int = 0,
     val existingProfile: HostProfile? = null,
     val importedKeyNonce: Int = 0,
-    val importedKeyPem: String = ""
+    val importedKeyPem: String = "",
+    val prefillName: String = "",
+    val prefillHost: String = "",
+    val prefillPort: Int = 22
 )
 
 // Cloud Crystal Day Theme tokens matching PICO OS 6.3 Settings & design/panels.html
@@ -235,8 +257,12 @@ private val SheetSoftCard = Color(0x78FFFFFF)
 fun SpatialBottomSheetAugment(
     activePanel: ActiveBottomPanel,
     resolutionState: ResolutionSheetUiState,
+    omarchyState: OmarchySheetUiState,
     editorState: HostEditorSheetState,
     onSelectResolution: (ResolutionPreset) -> Unit,
+    onRunHyprAction: (String) -> Unit,
+    onToggle444: (Boolean) -> Unit,
+    onApplyDeskLayout: (DeskLayoutPreset) -> Unit,
     onRequestImportKey: () -> Unit,
     onSaveHost: (profile: HostProfile, connectNow: Boolean) -> Unit,
     onDeleteHost: (HostProfile) -> Unit,
@@ -267,6 +293,13 @@ fun SpatialBottomSheetAugment(
                         onSelectPreset = onSelectResolution,
                         onClose = onDismiss
                     )
+                    ActiveBottomPanel.OMARCHY -> OmarchySheetContent(
+                        state = omarchyState,
+                        onRunHyprAction = onRunHyprAction,
+                        onToggle444 = onToggle444,
+                        onApplyDeskLayout = onApplyDeskLayout,
+                        onClose = onDismiss
+                    )
                     ActiveBottomPanel.EDIT_HOST,
                     ActiveBottomPanel.ADD_HOST -> HostEditorSheetContent(
                         isEditMode = activePanel == ActiveBottomPanel.EDIT_HOST,
@@ -280,6 +313,217 @@ fun SpatialBottomSheetAugment(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OmarchySheetContent(
+    state: OmarchySheetUiState,
+    onRunHyprAction: (String) -> Unit,
+    onToggle444: (Boolean) -> Unit,
+    onApplyDeskLayout: (DeskLayoutPreset) -> Unit,
+    onClose: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(760.dp)
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                BasicText(
+                    text = "Omarchy & Stream Controls",
+                    style = TextStyle(
+                        color = SheetInkPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                )
+                BasicText(
+                    text = "${state.codecLabel} · ${state.chromaLabel} · ${state.pipelineLabel}",
+                    style = TextStyle(
+                        color = SheetPicoBlue,
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+            }
+            SheetGhostButton(
+                label = "×",
+                active = false,
+                soundEffect = SpatialSoundEffect.OpClose,
+                onClick = onClose
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(SheetDivider)
+        )
+
+        // Live Stream Telemetry + Crisp 4:4:4 Toggle
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(SheetSoftCard)
+                .border(1.dp, SheetDivider, RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                TelemetryChip("Stream", state.resolutionLabel)
+                TelemetryChip("FPS", "%.0f".format(state.fps))
+                TelemetryChip("Bitrate", "%.1f Mbps".format(state.mbit))
+                TelemetryChip(
+                    "RTT",
+                    if (state.rttMs > 0.05f) "%.1f ms".format(state.rttMs) else "—"
+                )
+            }
+            if (state.hardware444Supported) {
+                SheetGhostButton(
+                    label = if (state.prefer444) "4:4:4 Text ✓" else "4:4:4 Text Off",
+                    active = state.prefer444,
+                    onClick = { onToggle444(!state.prefer444) }
+                )
+            }
+        }
+
+        if (state.isSsh) {
+            // Hyprland Workspaces 1..9
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                BasicText(
+                    text = "HYPRLAND WORKSPACES",
+                    style = TextStyle(
+                        color = SheetInkMuted,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    for (ws in 1..9) {
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            SheetGhostButton(
+                                label = ws.toString(),
+                                active = false,
+                                onClick = { onRunHyprAction("workspace:$ws") }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Omarchy Quick Actions
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                BasicText(
+                    text = "OMARCHY QUICK ACTIONS",
+                    style = TextStyle(
+                        color = SheetInkMuted,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SheetGhostButton(
+                        label = "Terminal",
+                        active = false,
+                        onClick = { onRunHyprAction("terminal") }
+                    )
+                    SheetGhostButton(
+                        label = "App Launcher",
+                        active = false,
+                        onClick = { onRunHyprAction("menu") }
+                    )
+                    SheetGhostButton(
+                        label = "Toggle Laptop Display",
+                        active = false,
+                        onClick = { onRunHyprAction("toggle_laptop_display") }
+                    )
+                    SheetGhostButton(
+                        label = "Lock Screen",
+                        active = false,
+                        onClick = { onRunHyprAction("lock") }
+                    )
+                }
+            }
+
+            // Spatial Multi-Wing Desk Presets
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                BasicText(
+                    text = "SPATIAL DESK LAYOUT PRESETS",
+                    style = TextStyle(
+                        color = SheetInkMuted,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    for (preset in DeskLayoutPreset.entries) {
+                        DisplayModeOption(
+                            title = preset.title,
+                            subtitle = preset.subtitle,
+                            selected = state.deskLayout == preset,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onApplyDeskLayout(preset) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TelemetryChip(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        BasicText(
+            text = label.uppercase(),
+            style = TextStyle(
+                color = SheetInkMuted,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp
+            )
+        )
+        BasicText(
+            text = value,
+            style = TextStyle(
+                color = SheetInkPrimary,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold
+            )
+        )
     }
 }
 
@@ -489,13 +733,17 @@ private fun HostEditorSheetContent(
 ) {
     val existing = if (isEditMode) editorState.existingProfile else null
 
-    var name by remember(editorState.sessionNonce) { mutableStateOf(existing?.name.orEmpty()) }
+    var name by remember(editorState.sessionNonce) {
+        mutableStateOf(existing?.name ?: editorState.prefillName)
+    }
     var isSsh by remember(editorState.sessionNonce) {
         mutableStateOf(existing?.transportType != TransportType.TCP)
     }
-    var host by remember(editorState.sessionNonce) { mutableStateOf(existing?.host.orEmpty()) }
+    var host by remember(editorState.sessionNonce) {
+        mutableStateOf(existing?.host ?: editorState.prefillHost)
+    }
     var port by remember(editorState.sessionNonce) {
-        mutableStateOf((existing?.port ?: 22).toString())
+        mutableStateOf((existing?.port ?: editorState.prefillPort.coerceIn(1, 65535)).toString())
     }
     var username by remember(editorState.sessionNonce) { mutableStateOf(existing?.username.orEmpty()) }
     var remoteCommand by remember(editorState.sessionNonce) {
@@ -579,7 +827,9 @@ private fun HostEditorSheetContent(
             },
             fixedWidth = existing?.fixedWidth ?: HostProfile.DEFAULT_COMPUTER_WIDTH,
             fixedHeight = existing?.fixedHeight ?: HostProfile.DEFAULT_COMPUTER_HEIGHT,
-            fixedScale = existing?.fixedScale ?: HostProfile.DEFAULT_COMPUTER_SCALE
+            fixedScale = existing?.fixedScale ?: HostProfile.DEFAULT_COMPUTER_SCALE,
+            prefer444 = existing?.prefer444 ?: true,
+            deskLayout = existing?.deskLayout ?: DeskLayoutPreset.SINGLE
         )
     }
 
@@ -611,7 +861,7 @@ private fun HostEditorSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 BasicText(
-                    text = if (isEditMode) "Edit Host" else "Add Gliff Host",
+                    text = if (isEditMode) "Edit Host" else "Add Gliff Space Host",
                     style = TextStyle(
                         color = SheetInkPrimary,
                         fontSize = 15.sp,

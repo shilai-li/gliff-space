@@ -15,9 +15,10 @@ use gliff_transport::Framed;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc::{unbounded_channel, Sender, UnboundedReceiver, UnboundedSender};
 
-use crate::clipboard::TextClipboardEngine;
+use crate::clipboard::{ClipboardPayload, TextClipboardEngine};
 use crate::transport::{
-    self, MonitorPlacement, SshAudioSpawner, TransportConfig, TransportReader, TransportWriter,
+    self, HyprAction, MonitorPlacement, SshAudioSpawner, TransportConfig, TransportReader,
+    TransportWriter,
 };
 
 const MAX_DECODE_SIDE: u32 = 4096;
@@ -60,6 +61,9 @@ pub struct SessionConfig {
     /// Optional Hyprland side alignment (Left/Right relative to anchor monitor) applied over SSH
     /// once a headless virtual output (`gliff-*`) reports its `StreamConfig`.
     pub monitor_placement: Option<MonitorPlacement>,
+    /// When true, advertise `ChromaMode::Dual420` (AVC444 full-chroma text clarity) ahead of
+    /// `Single420` so `gliff-server` can send main + auxiliary 4:2:0 streams for GPU 4:4:4 decode.
+    pub prefer_444: bool,
 }
 
 /// Commands pushed from Kotlin/UI into the running Rust session.
@@ -98,7 +102,14 @@ pub enum SessionCommand {
         decoded_at_ms: u64,
     },
     ClipboardText(String),
+    ClipboardImage {
+        mime: String,
+        data: Bytes,
+    },
     SetAudioEnabled(bool),
+    SetMicEnabled(bool),
+    MicPcm(Bytes),
+    RunHyprAction(HyprAction),
     Disconnect,
 }
 
@@ -114,6 +125,7 @@ pub enum SessionEvent {
     },
     StreamConfig {
         codec: Codec,
+        chroma: ChromaMode,
         width: u32,
         height: u32,
         view_width: u32,
@@ -121,12 +133,14 @@ pub enum SessionEvent {
         scale_milli: u32,
         fps_cap: u32,
         extradata: Vec<u8>,
+        aux_extradata: Vec<u8>,
     },
     VideoFrame {
         frame_id: u64,
         pts_us: u64,
         keyframe: bool,
         data: Bytes,
+        aux_data: Bytes,
     },
     CursorShape {
         id: u32,
@@ -143,11 +157,19 @@ pub enum SessionEvent {
         visible: bool,
     },
     ClipboardText(String),
+    ClipboardImage {
+        mime: String,
+        data: Bytes,
+    },
     /// 48 kHz 16-bit little-endian stereo PCM chunk (length is always a multiple of 4 bytes).
     AudioPcm(Bytes),
     Stats {
         fps: f32,
         mbit: f32,
+        rtt_ms: f32,
+    },
+    ActionFeedback {
+        message: String,
     },
     Error {
         code: u16,
@@ -480,13 +502,18 @@ where
     let mut hs_buf = BytesMut::with_capacity(256);
     let mut hs_scratch = Vec::with_capacity(128);
 
-    // Advertise AV1, H.265, and H.264 with Single420 so Qualcomm's dedicated `.low_latency`
-    // MediaCodec decoders handle whichever codec the host gliff-server negotiates.
+    // Advertise AV1, H.265, and H.264. When `prefer_444` is enabled (GPU supports
+    // `GL_EXT_YUV_target`), prefer `Dual420` (AVC444) for razor-sharp text with `Single420` fallback.
+    let chroma_caps = if cfg.prefer_444 {
+        vec![ChromaMode::Dual420, ChromaMode::Single420]
+    } else {
+        vec![ChromaMode::Single420]
+    };
     let caps = ClientCaps {
         codecs: vec![Codec::Av1, Codec::H265, Codec::H264],
         max_width: cfg.max_width.clamp(64, MAX_DECODE_SIDE),
         max_height: cfg.max_height.clamp(64, MAX_DECODE_SIDE),
-        chroma: vec![ChromaMode::Single420],
+        chroma: chroma_caps,
         features: vec![FEATURE_LOCK_STATE.to_string()],
     };
 
@@ -542,6 +569,7 @@ where
                 height,
                 scale_milli,
                 extradata,
+                aux_extradata,
                 view_width,
                 view_height,
                 fps_cap,
@@ -559,6 +587,7 @@ where
                 });
                 let _ = event_tx.send(SessionEvent::StreamConfig {
                     codec,
+                    chroma,
                     width,
                     height,
                     view_width,
@@ -566,6 +595,7 @@ where
                     scale_milli,
                     fps_cap,
                     extradata,
+                    aux_extradata: aux_extradata.unwrap_or_default(),
                 });
                 tracing::info!(
                     ?codec,
@@ -633,6 +663,15 @@ where
 
     let mut clipboard = TextClipboardEngine::default();
     let mut audio_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut mic_tx: Option<Sender<Bytes>> = None;
+    let mut mic_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut ping_interval = tokio::time::interval(Duration::from_secs(2));
+    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Consume immediate first tick so first ping fires after 2s.
+    ping_interval.tick().await;
+    let mut next_ping_id: u64 = 1;
+    let mut inflight_ping: Option<(u64, Instant)> = None;
+    let mut last_rtt_ms: f32 = 0.0;
     // Enable Hyprland software-composited cursor concurrently for Mirror mode so video frames
     // begin rendering immediately without blocking time-to-first-frame on an extra SSH round-trip.
     let mut software_cursor_guard: Option<transport::SoftwareCursorGuard> = None;
@@ -692,6 +731,8 @@ where
                 &out_tx,
                 &mut clipboard,
                 &mut audio_task,
+                &mut mic_tx,
+                &mut mic_task,
                 &audio_spawner,
                 event_tx,
                 &audio_tx,
@@ -702,6 +743,12 @@ where
         }
 
         tokio::select! {
+            _ = ping_interval.tick() => {
+                let id = next_ping_id;
+                next_ping_id = next_ping_id.wrapping_add(1);
+                inflight_ping = Some((id, Instant::now()));
+                let _ = out_tx.send((ClientMsg::Ping { t: id }, Bytes::new()));
+            }
             read = reader.read_msg::<ServerMsg>() => {
                 let msg = match read {
                     Ok(m) => m,
@@ -718,9 +765,11 @@ where
                         ..
                     } => {
                         let main = reader.read_payload(data_len).await?;
-                        if aux_len > 0 {
-                            let _ = reader.read_payload(aux_len).await?;
-                        }
+                        let aux_data = if aux_len > 0 {
+                            reader.read_payload(aux_len).await?
+                        } else {
+                            Bytes::new()
+                        };
                         bytes_since += u64::from(data_len) + u64::from(aux_len);
                         frames_since += 1;
 
@@ -759,6 +808,7 @@ where
                                     pts_us,
                                     keyframe,
                                     data: main,
+                                    aux_data,
                                 })
                                 .is_err()
                             {
@@ -779,10 +829,12 @@ where
                     }
                     ServerMsg::StreamConfig {
                         codec,
+                        chroma,
                         width,
                         height,
                         scale_milli,
                         extradata,
+                        aux_extradata,
                         view_width,
                         view_height,
                         fps_cap,
@@ -794,6 +846,7 @@ where
                         validate_dimensions(width, height)?;
                         let _ = event_tx.send(SessionEvent::StreamConfig {
                             codec,
+                            chroma,
                             width,
                             height,
                             view_width,
@@ -801,6 +854,7 @@ where
                             scale_milli,
                             fps_cap,
                             extradata,
+                            aux_extradata: aux_extradata.unwrap_or_default(),
                         });
                         if headless {
                             if let (Some(placement), Some(spawner)) =
@@ -868,7 +922,15 @@ where
                     ServerMsg::Ping { t } => {
                         let _ = out_tx.send((ClientMsg::Pong { t }, Bytes::new()));
                     }
-                    ServerMsg::Pong { .. } | ServerMsg::HelloAck { .. } => {}
+                    ServerMsg::Pong { t, .. } => {
+                        if let Some((sent_t, sent_at)) = inflight_ping {
+                            if sent_t == t {
+                                last_rtt_ms = sent_at.elapsed().as_secs_f32() * 1000.0;
+                                inflight_ping = None;
+                            }
+                        }
+                    }
+                    ServerMsg::HelloAck { .. } => {}
                     ServerMsg::Error { code, message, .. } => {
                         return Err(server_error(code, message));
                     }
@@ -883,12 +945,18 @@ where
                                 }
                                 _ => Bytes::new(),
                             };
-                            let (replies, maybe_text) = clipboard.on_server_msg(clip_msg, payload);
+                            let (replies, maybe_payload) = clipboard.on_server_msg(clip_msg, payload);
                             for (reply, bytes) in replies {
                                 let _ = out_tx.send((ClientMsg::from(reply), bytes));
                             }
-                            if let Some(text) = maybe_text {
-                                let _ = event_tx.send(SessionEvent::ClipboardText(text));
+                            match maybe_payload {
+                                Some(ClipboardPayload::Text(text)) => {
+                                    let _ = event_tx.send(SessionEvent::ClipboardText(text));
+                                }
+                                Some(ClipboardPayload::Image { mime, data }) => {
+                                    let _ = event_tx.send(SessionEvent::ClipboardImage { mime, data });
+                                }
+                                None => {}
                             }
                         }
                     }
@@ -905,6 +973,8 @@ where
                             &out_tx,
                             &mut clipboard,
                             &mut audio_task,
+                            &mut mic_tx,
+                            &mut mic_task,
                             &audio_spawner,
                             event_tx,
                             &audio_tx,
@@ -929,6 +999,7 @@ where
             let _ = event_tx.send(SessionEvent::Stats {
                 fps: frames_since as f32 / elapsed,
                 mbit: (bytes_since as f32 * 8.0) / 1_000_000.0 / elapsed,
+                rtt_ms: last_rtt_ms,
             });
             frames_since = 0;
             bytes_since = 0;
@@ -938,6 +1009,10 @@ where
 
     if let Some(task) = audio_task.take() {
         task.abort();
+    }
+    mic_tx.take();
+    if let Some(task) = mic_task.take() {
+        let _ = tokio::time::timeout(Duration::from_millis(250), task).await;
     }
     if let Some(guard) = software_cursor_guard.take() {
         guard.close().await;
@@ -964,6 +1039,8 @@ fn handle_session_command(
     out_tx: &UnboundedSender<(ClientMsg, Bytes)>,
     clipboard: &mut TextClipboardEngine,
     audio_task: &mut Option<tokio::task::JoinHandle<()>>,
+    mic_tx: &mut Option<Sender<Bytes>>,
+    mic_task: &mut Option<tokio::task::JoinHandle<()>>,
     audio_spawner: &Option<SshAudioSpawner>,
     event_tx: &UnboundedSender<SessionEvent>,
     audio_tx: &Option<Sender<Bytes>>,
@@ -1038,6 +1115,12 @@ fn handle_session_command(
             }
             false
         }
+        SessionCommand::ClipboardImage { mime, data } => {
+            for (msg, bytes) in clipboard.set_local_image(mime, data) {
+                let _ = out_tx.send((ClientMsg::from(msg), bytes));
+            }
+            false
+        }
         SessionCommand::SetAudioEnabled(enabled) => {
             if let Some(task) = audio_task.take() {
                 task.abort();
@@ -1050,6 +1133,47 @@ fn handle_session_command(
                         run_audio_capture(spawner, tx, dedicated_audio).await;
                     }));
                 }
+            }
+            false
+        }
+        SessionCommand::SetMicEnabled(enabled) => {
+            mic_tx.take();
+            if let Some(task) = mic_task.take() {
+                task.abort();
+            }
+            if enabled {
+                if let Some(spawner) = audio_spawner.clone() {
+                    let (tx, rx) = tokio::sync::mpsc::channel(8);
+                    *mic_tx = Some(tx);
+                    let ev = event_tx.clone();
+                    *mic_task = Some(tokio::spawn(async move {
+                        run_mic_stream(spawner, rx, ev).await;
+                    }));
+                }
+            }
+            false
+        }
+        SessionCommand::MicPcm(pcm) => {
+            if let Some(ref tx) = mic_tx {
+                let _ = tx.try_send(pcm);
+            }
+            false
+        }
+        SessionCommand::RunHyprAction(action) => {
+            if let Some(spawner) = audio_spawner.clone() {
+                let ev = event_tx.clone();
+                tokio::spawn(async move {
+                    match spawner.run_hypr_action(&action).await {
+                        Ok(msg) => {
+                            let _ = ev.send(SessionEvent::ActionFeedback { message: msg });
+                        }
+                        Err(err) => {
+                            let _ = ev.send(SessionEvent::ActionFeedback {
+                                message: format!("Action failed: {err:#}"),
+                            });
+                        }
+                    }
+                });
             }
             false
         }
@@ -1178,6 +1302,43 @@ async fn run_audio_capture(
     }
 }
 
+async fn run_mic_stream(
+    spawner: SshAudioSpawner,
+    mut rx: tokio::sync::mpsc::Receiver<Bytes>,
+    event_tx: UnboundedSender<SessionEvent>,
+) {
+    use tokio::io::AsyncWriteExt;
+
+    let mut stream = match spawner.open_mic_stream().await {
+        Ok(s) => {
+            tracing::info!("SSH headset mic uplink started (48kHz s16le mono -> Gliff Space Mic)");
+            let _ = event_tx.send(SessionEvent::ActionFeedback {
+                message: "Mic active (Gliff Space Mic)".into(),
+            });
+            s
+        }
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "SSH mic uplink unavailable");
+            let _ = event_tx.send(SessionEvent::ActionFeedback {
+                message: "Remote Gliff Space Mic unavailable".into(),
+            });
+            return;
+        }
+    };
+
+    while let Some(pcm) = rx.recv().await {
+        if pcm.is_empty() {
+            continue;
+        }
+        if let Err(e) = stream.write_all(&pcm).await {
+            tracing::warn!(error = %e, "SSH mic write error");
+            break;
+        }
+    }
+    let _ = tokio::time::timeout(Duration::from_millis(200), stream.shutdown()).await;
+    tracing::info!("SSH headset mic uplink ended");
+}
+
 fn validate_dimensions(width: u32, height: u32) -> Result<()> {
     anyhow::ensure!(
         width > 0
@@ -1232,6 +1393,7 @@ mod tests {
             max_height: 2160,
             auto_ack_frames: true,
             monitor_placement: None,
+            prefer_444: false,
         };
 
         let server = tokio::spawn(async move {
@@ -1370,6 +1532,8 @@ mod tests {
         let mut pending_cmd = None;
         let mut clipboard = TextClipboardEngine::default();
         let mut audio_task = None;
+        let mut mic_tx = None;
+        let mut mic_task = None;
 
         cmd_tx.send(SessionCommand::PointerMotion { x: 10.0, y: 20.0 }).unwrap();
         cmd_tx.send(SessionCommand::PointerMotion { x: 30.0, y: 40.0 }).unwrap();
@@ -1385,6 +1549,8 @@ mod tests {
             &out_tx,
             &mut clipboard,
             &mut audio_task,
+            &mut mic_tx,
+            &mut mic_task,
             &None,
             &ev_tx,
             &None,
@@ -1404,6 +1570,8 @@ mod tests {
             &out_tx,
             &mut clipboard,
             &mut audio_task,
+            &mut mic_tx,
+            &mut mic_task,
             &None,
             &ev_tx,
             &None,
@@ -1540,10 +1708,143 @@ mod tests {
             max_height: 2160,
             auto_ack_frames: false,
             monitor_placement: None,
+            prefer_444: false,
         };
         assert!(!should_probe_host_monitor(&base("gliff-server --stdio --output auto", 0, 0)));
         assert!(!should_probe_host_monitor(&base("", 0, 0)));
         assert!(should_probe_host_monitor(&base("gliff-server --stdio --headless", 0, 0)));
         assert!(!should_probe_host_monitor(&base("gliff-server --stdio --headless", 3840, 1600)));
+    }
+
+    #[tokio::test]
+    async fn handshake_dual420_forwards_aux_extradata_and_aux_frame() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (c_rd, c_wr) = tokio::io::split(client_io);
+        let (s_rd, s_wr) = tokio::io::split(server_io);
+
+        let (cmd_tx, cmd_rx) = unbounded_channel();
+        let (ev_tx, mut ev_rx) = unbounded_channel();
+
+        let cfg = SessionConfig {
+            transport: TransportConfig::Tcp {
+                addr: "127.0.0.1:0".into(),
+            },
+            initial_width: 1920,
+            initial_height: 1080,
+            initial_scale: 1.0,
+            max_width: 3840,
+            max_height: 2160,
+            auto_ack_frames: true,
+            monitor_placement: None,
+            prefer_444: true,
+        };
+
+        let server = tokio::spawn(async move {
+            let mut rd = Framed::new(s_rd);
+            let mut wr = Framed::new(s_wr);
+
+            let hello: ClientMsg = rd.read_msg().await.unwrap();
+            match hello {
+                ClientMsg::Hello { caps, .. } => {
+                    assert_eq!(caps.chroma, vec![ChromaMode::Dual420, ChromaMode::Single420]);
+                }
+                other => panic!("expected Hello, got {other:?}"),
+            }
+
+            wr.write_msg(&ServerMsg::HelloAck {
+                version: PROTOCOL_VERSION,
+                session: SessionInfo {
+                    headless: true,
+                    output: "HEADLESS-1".into(),
+                },
+                outputs: vec![],
+                features: vec![],
+            })
+            .await
+            .unwrap();
+
+            wr.write_msg(&ServerMsg::StreamConfig {
+                codec: Codec::H264,
+                chroma: ChromaMode::Dual420,
+                pipeline: Some(VideoPipeline::Gpu),
+                width: 1920,
+                height: 1080,
+                scale_milli: 1000,
+                extradata: vec![1, 2, 3],
+                aux_extradata: Some(vec![4, 5, 6]),
+                view_width: 1920,
+                view_height: 1080,
+                fps_cap: 60,
+            })
+            .await
+            .unwrap();
+
+            let main_nal = vec![0x00, 0x00, 0x00, 0x01, 0x65, 0xAA];
+            let aux_nal = vec![0x00, 0x00, 0x00, 0x01, 0x65, 0xBB];
+            wr.write_msg_with_payloads(
+                &ServerMsg::VideoFrame {
+                    frame_id: 1,
+                    pts_us: 42_000,
+                    keyframe: true,
+                    damage: vec![],
+                    data_len: main_nal.len() as u32,
+                    aux_len: aux_nal.len() as u32,
+                },
+                &[&main_nal, &aux_nal],
+            )
+            .await
+            .unwrap();
+
+            let _ack: ClientMsg = rd.read_msg().await.unwrap();
+            let _bye: ClientMsg = rd.read_msg().await.unwrap();
+        });
+
+        let client = tokio::spawn(async move {
+            run_protocol(c_rd, c_wr, cfg, cmd_rx, &ev_tx).await.unwrap();
+        });
+
+        assert!(matches!(ev_rx.recv().await.unwrap(), SessionEvent::Connected { .. }));
+        match ev_rx.recv().await.unwrap() {
+            SessionEvent::StreamConfig {
+                chroma,
+                extradata,
+                aux_extradata,
+                ..
+            } => {
+                assert_eq!(chroma, ChromaMode::Dual420);
+                assert_eq!(extradata, vec![1, 2, 3]);
+                assert_eq!(aux_extradata, vec![4, 5, 6]);
+            }
+            other => panic!("expected StreamConfig, got {other:?}"),
+        }
+        match ev_rx.recv().await.unwrap() {
+            SessionEvent::VideoFrame {
+                data, aux_data, ..
+            } => {
+                assert_eq!(&data[..], &[0x00, 0x00, 0x00, 0x01, 0x65, 0xAA]);
+                assert_eq!(&aux_data[..], &[0x00, 0x00, 0x00, 0x01, 0x65, 0xBB]);
+            }
+            other => panic!("expected VideoFrame, got {other:?}"),
+        }
+
+        cmd_tx.send(SessionCommand::Disconnect).unwrap();
+        client.await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn hypr_action_parse_validates_inputs() {
+        assert_eq!(HyprAction::parse("workspace:1"), Some(HyprAction::Workspace(1)));
+        assert_eq!(HyprAction::parse("workspace:10"), Some(HyprAction::Workspace(10)));
+        assert_eq!(HyprAction::parse("workspace:0"), None);
+        assert_eq!(HyprAction::parse("workspace:11"), None);
+        assert_eq!(HyprAction::parse("terminal"), Some(HyprAction::LaunchTerminal));
+        assert_eq!(HyprAction::parse("menu"), Some(HyprAction::LaunchMenu));
+        assert_eq!(
+            HyprAction::parse("toggle_laptop_display"),
+            Some(HyprAction::ToggleLaptopDisplay)
+        );
+        assert_eq!(HyprAction::parse("lock"), Some(HyprAction::LockScreen));
+        assert_eq!(HyprAction::parse("rm -rf /"), None);
     }
 }

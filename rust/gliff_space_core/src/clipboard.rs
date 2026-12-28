@@ -1,10 +1,9 @@
-//! Two-way UTF-8 text clipboard bridge built directly on `gliff_proto::clipboard`.
+//! Two-way text and image (`image/png`) clipboard bridge built directly on `gliff_proto::clipboard`.
 //!
-//! Remote offers containing a text MIME type are eagerly requested (up to
-//! `MAX_TEXT_BYTES`) so Android's `ClipboardManager` always has the latest text
-//! ready to paste. Local Android text changes are advertised lazily with
-//! `ClipboardMsg::Offer` and streamed chunk-by-chunk when the server requests
-//! them.
+//! Remote offers containing text or PNG image MIME types are eagerly requested (up to
+//! `MAX_TEXT_BYTES` for text and `MAX_IMAGE_BYTES` for images) so Android's `ClipboardManager`
+//! always has the latest selection ready to paste. Local Android clipboard changes are advertised
+//! lazily with `ClipboardMsg::Offer` and streamed chunk-by-chunk when the server requests them.
 
 use std::collections::HashMap;
 
@@ -16,6 +15,24 @@ use gliff_proto::clipboard::{
 
 /// Cap remote text clipboard fetches at 1 MiB to keep Android Binder transactions safe.
 pub const MAX_TEXT_BYTES: u64 = 1024 * 1024;
+/// Cap remote image clipboard fetches at 16 MiB (well within gliff's 32 MiB MAX_ITEM).
+pub const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+pub const IMAGE_PNG_MIME: &str = "image/png";
+
+const SUPPORTED_IMAGE_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp"];
+
+/// Completed clipboard payload received from the remote host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardPayload {
+    Text(String),
+    Image { mime: String, data: Bytes },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LocalContent {
+    Text(String),
+    Image { mime: String, data: Bytes },
+}
 
 struct OutboundTransfer {
     data: Bytes,
@@ -23,17 +40,23 @@ struct OutboundTransfer {
     done_sent: bool,
 }
 
+enum InboundKind {
+    Text,
+    Image(String),
+}
+
 struct InboundTransfer {
     id: u32,
+    kind: InboundKind,
     assembler: Assembler,
     buf: Vec<u8>,
 }
 
 /// Pure state machine producing `(ClipboardMsg, Bytes)` wire packets and
-/// emitting decoded UTF-8 strings received from the server.
+/// emitting decoded UTF-8 strings or image payloads received from the server.
 pub struct TextClipboardEngine {
     local_serial: u32,
-    local_text: Option<String>,
+    local_content: Option<LocalContent>,
     local_mimes: Vec<String>,
     last_server_serial: Option<u32>,
     next_client_transfer_id: u32,
@@ -45,7 +68,7 @@ impl Default for TextClipboardEngine {
     fn default() -> Self {
         Self {
             local_serial: 0,
-            local_text: None,
+            local_content: None,
             local_mimes: Vec::new(),
             last_server_serial: None,
             // Client allocates odd transfer IDs per gliff protocol.
@@ -60,24 +83,53 @@ impl TextClipboardEngine {
     /// Update the local Android clipboard text and return outbound messages to
     /// announce it to `gliff-server`.
     pub fn set_local_text(&mut self, text: String) -> Vec<(ClipboardMsg, Bytes)> {
-        if self.local_text.as_deref() == Some(text.as_str()) {
+        if matches!(&self.local_content, Some(LocalContent::Text(cur)) if cur == &text) {
             return Vec::new();
         }
+        let mut out = self.bump_local_serial_and_abort_outbound();
+        if text.is_empty() {
+            self.local_content = None;
+            self.local_mimes.clear();
+        } else {
+            self.local_content = Some(LocalContent::Text(text));
+            self.local_mimes = TEXT_MIMES.iter().map(|s| (*s).to_string()).collect();
+        }
+        out.push(self.build_offer());
+        out
+    }
+
+    /// Update the local Android clipboard image (typically `image/png`) and return
+    /// outbound messages to announce it to `gliff-server`.
+    pub fn set_local_image(&mut self, mime: String, data: Bytes) -> Vec<(ClipboardMsg, Bytes)> {
+        if data.is_empty() || data.len() as u64 > MAX_IMAGE_BYTES {
+            return Vec::new();
+        }
+        if matches!(
+            &self.local_content,
+            Some(LocalContent::Image { mime: cur_m, data: cur_d })
+                if cur_m == &mime && cur_d == &data
+        ) {
+            return Vec::new();
+        }
+        let mut out = self.bump_local_serial_and_abort_outbound();
+        self.local_mimes = vec![mime.clone()];
+        self.local_content = Some(LocalContent::Image { mime, data });
+        out.push(self.build_offer());
+        out
+    }
+
+    fn bump_local_serial_and_abort_outbound(&mut self) -> Vec<(ClipboardMsg, Bytes)> {
         self.local_serial = self.local_serial.wrapping_add(1);
         let mut out = Vec::new();
-        // Abort any in-flight outbound transfers from the previous selection.
         for id in self.outbound.keys().copied().collect::<Vec<_>>() {
             self.outbound.remove(&id);
             out.push((ClipboardMsg::Abort { id }, Bytes::new()));
         }
-        if text.is_empty() {
-            self.local_text = None;
-            self.local_mimes.clear();
-        } else {
-            self.local_text = Some(text);
-            self.local_mimes = TEXT_MIMES.iter().map(|s| (*s).to_string()).collect();
-        }
-        out.push((
+        out
+    }
+
+    fn build_offer(&self) -> (ClipboardMsg, Bytes) {
+        (
             ClipboardMsg::Offer {
                 serial: self.local_serial,
                 seen_server: self.last_server_serial,
@@ -85,19 +137,18 @@ impl TextClipboardEngine {
                 files: Vec::new(),
             },
             Bytes::new(),
-        ));
-        out
+        )
     }
 
     /// Process a `ClipboardMsg` received from the server.
-    /// Returns `(outbound_messages, optional_completed_remote_text)`.
+    /// Returns `(outbound_messages, optional_completed_payload)`.
     pub fn on_server_msg(
         &mut self,
         msg: ClipboardMsg,
         payload: Bytes,
-    ) -> (Vec<(ClipboardMsg, Bytes)>, Option<String>) {
+    ) -> (Vec<(ClipboardMsg, Bytes)>, Option<ClipboardPayload>) {
         let mut out = Vec::new();
-        let mut received_text = None;
+        let mut received = None;
 
         match msg {
             ClipboardMsg::Offer {
@@ -110,11 +161,33 @@ impl TextClipboardEngine {
                 if let Some(prev) = self.inbound.take() {
                     out.push((ClipboardMsg::Abort { id: prev.id }, Bytes::new()));
                 }
+                // Prefer UTF-8 text when offered (so rich HTML/text selections stay text);
+                // otherwise fetch PNG/JPEG/WebP image selections (e.g., Hyprshot screenshots).
                 if let Some(mime) = mime_types.iter().find(|m| is_text_mime(m)) {
                     let id = self.alloc_transfer_id();
                     self.inbound = Some(InboundTransfer {
                         id,
+                        kind: InboundKind::Text,
                         assembler: Assembler::new(Some(MAX_TEXT_BYTES)),
+                        buf: Vec::new(),
+                    });
+                    out.push((
+                        ClipboardMsg::Request {
+                            id,
+                            serial,
+                            item: ClipboardItem::Mime(mime.clone()),
+                        },
+                        Bytes::new(),
+                    ));
+                } else if let Some(mime) = SUPPORTED_IMAGE_MIMES
+                    .iter()
+                    .find_map(|wanted| mime_types.iter().find(|m| m.eq_ignore_ascii_case(wanted)))
+                {
+                    let id = self.alloc_transfer_id();
+                    self.inbound = Some(InboundTransfer {
+                        id,
+                        kind: InboundKind::Image(mime.clone()),
+                        assembler: Assembler::new(Some(MAX_IMAGE_BYTES)),
                         buf: Vec::new(),
                     });
                     out.push((
@@ -132,9 +205,13 @@ impl TextClipboardEngine {
                     && matches!(&item, ClipboardItem::Mime(m) if resolve_mime(m, &self.local_mimes).is_some());
                 if !valid {
                     out.push((ClipboardMsg::Abort { id }, Bytes::new()));
-                } else if let Some(ref text) = self.local_text {
+                } else if let Some(ref content) = self.local_content {
+                    let data = match content {
+                        LocalContent::Text(t) => Bytes::copy_from_slice(t.as_bytes()),
+                        LocalContent::Image { data, .. } => data.clone(),
+                    };
                     let transfer = OutboundTransfer {
-                        data: Bytes::copy_from_slice(text.as_bytes()),
+                        data,
                         window: SendWindow::default(),
                         done_sent: false,
                     };
@@ -164,20 +241,39 @@ impl TextClipboardEngine {
                     return (out, None);
                 }
                 transfer.buf.extend_from_slice(&payload);
-                let received = transfer.assembler.received;
-                out.push((ClipboardMsg::Ack { id, received }, Bytes::new()));
+                let received_bytes = transfer.assembler.received;
+                out.push((
+                    ClipboardMsg::Ack {
+                        id,
+                        received: received_bytes,
+                    },
+                    Bytes::new(),
+                ));
                 if done {
                     let finished = self.inbound.take().expect("checked");
-                    if let Ok(text) = String::from_utf8(finished.buf) {
-                        // Remember remote text to avoid echoing it right back.
-                        self.local_text = Some(text.clone());
-                        received_text = Some(text);
+                    match finished.kind {
+                        InboundKind::Text => {
+                            if let Ok(text) = String::from_utf8(finished.buf) {
+                                self.local_content = Some(LocalContent::Text(text.clone()));
+                                received = Some(ClipboardPayload::Text(text));
+                            }
+                        }
+                        InboundKind::Image(mime) => {
+                            if !finished.buf.is_empty() {
+                                let data = Bytes::from(finished.buf);
+                                self.local_content = Some(LocalContent::Image {
+                                    mime: mime.clone(),
+                                    data: data.clone(),
+                                });
+                                received = Some(ClipboardPayload::Image { mime, data });
+                            }
+                        }
                     }
                 }
             }
-            ClipboardMsg::Ack { id, received } => {
+            ClipboardMsg::Ack { id, received: rcv } => {
                 let abort = if let Some(t) = self.outbound.get_mut(&id) {
-                    t.window.on_ack(received).is_err()
+                    t.window.on_ack(rcv).is_err()
                 } else {
                     false
                 };
@@ -196,7 +292,7 @@ impl TextClipboardEngine {
             }
         }
 
-        (out, received_text)
+        (out, received)
     }
 
     fn alloc_transfer_id(&mut self) -> u32 {
@@ -247,7 +343,7 @@ mod tests {
     #[test]
     fn fetches_remote_text_offer_and_reassembles_chunks() {
         let mut engine = TextClipboardEngine::default();
-        let (out, text) = engine.on_server_msg(
+        let (out, payload) = engine.on_server_msg(
             ClipboardMsg::Offer {
                 serial: 5,
                 seen_server: None,
@@ -256,7 +352,7 @@ mod tests {
             },
             Bytes::new(),
         );
-        assert!(text.is_none());
+        assert!(payload.is_none());
         assert_eq!(out.len(), 1);
         let req_id = match &out[0].0 {
             ClipboardMsg::Request { id, serial, .. } => {
@@ -294,7 +390,7 @@ mod tests {
             },
             Bytes::from_static(b" world"),
         );
-        assert_eq!(t2.as_deref(), Some("hello world"));
+        assert_eq!(t2, Some(ClipboardPayload::Text("hello world".into())));
         assert_eq!(
             out2[0].0,
             ClipboardMsg::Ack {
@@ -341,5 +437,74 @@ mod tests {
             }
         );
         assert_eq!(&chunks[0].1[..], b"copied from pico");
+    }
+
+    #[test]
+    fn fetches_remote_png_image_and_suppresses_echo() {
+        let mut engine = TextClipboardEngine::default();
+        let png = Bytes::from_static(b"\x89PNG\r\n\x1a\nFAKEPNGDATA");
+        let (out, payload) = engine.on_server_msg(
+            ClipboardMsg::Offer {
+                serial: 9,
+                seen_server: None,
+                mime_types: vec![IMAGE_PNG_MIME.into()],
+                files: vec![],
+            },
+            Bytes::new(),
+        );
+        assert!(payload.is_none());
+        let req_id = match &out[0].0 {
+            ClipboardMsg::Request { id, item, .. } => {
+                assert_eq!(*item, ClipboardItem::Mime(IMAGE_PNG_MIME.into()));
+                *id
+            }
+            other => panic!("expected Request, got {other:?}"),
+        };
+
+        let (_, received) = engine.on_server_msg(
+            ClipboardMsg::Data {
+                id: req_id,
+                offset: 0,
+                data_len: png.len() as u32,
+                done: true,
+            },
+            png.clone(),
+        );
+        assert_eq!(
+            received,
+            Some(ClipboardPayload::Image {
+                mime: IMAGE_PNG_MIME.into(),
+                data: png.clone(),
+            })
+        );
+        assert!(engine.set_local_image(IMAGE_PNG_MIME.into(), png).is_empty());
+    }
+
+    #[test]
+    fn offers_and_streams_local_png_image_to_server() {
+        let mut engine = TextClipboardEngine::default();
+        let png = Bytes::from_static(b"\x89PNG\r\n\x1a\nLOCALPNG");
+        let offer = engine.set_local_image(IMAGE_PNG_MIME.into(), png.clone());
+        assert_eq!(offer.len(), 1);
+        let serial = match &offer[0].0 {
+            ClipboardMsg::Offer {
+                serial, mime_types, ..
+            } => {
+                assert_eq!(mime_types, &vec![IMAGE_PNG_MIME.to_string()]);
+                *serial
+            }
+            other => panic!("expected Offer, got {other:?}"),
+        };
+
+        let (chunks, _) = engine.on_server_msg(
+            ClipboardMsg::Request {
+                id: 4,
+                serial,
+                item: ClipboardItem::Mime(IMAGE_PNG_MIME.into()),
+            },
+            Bytes::new(),
+        );
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(&chunks[0].1[..], &png[..]);
     }
 }

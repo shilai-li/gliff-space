@@ -37,6 +37,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gliff.space.core.ConnectionState
+import com.gliff.space.core.DeskLayoutPreset
+import com.gliff.space.core.DiscoveredLanHost
 import com.gliff.space.core.HostProfile
 import com.gliff.space.core.RemoteCommandUtils
 import com.gliff.space.core.ResolutionMode
@@ -73,7 +75,8 @@ data class LaunchHostCardUi(
 
 data class LaunchScreenUiState(
     val activeSession: ActiveSessionBannerUi? = null,
-    val savedHosts: List<LaunchHostCardUi> = emptyList()
+    val savedHosts: List<LaunchHostCardUi> = emptyList(),
+    val discoveredLanHosts: List<DiscoveredLanHost> = emptyList()
 )
 
 object LaunchScreenFormatter {
@@ -96,7 +99,7 @@ object LaunchScreenFormatter {
     }
 
     fun displaySummary(profile: HostProfile): String {
-        return when (profile.resolutionMode) {
+        val base = when (profile.resolutionMode) {
             ResolutionMode.FIT_WINDOW -> "Fit Spatial Window"
             ResolutionMode.CUSTOM -> {
                 val s = profile.fixedScale
@@ -113,6 +116,12 @@ object LaunchScreenFormatter {
                 }
             }
         }
+        val layoutSuffix = if (profile.deskLayout != DeskLayoutPreset.SINGLE) {
+            " · ${profile.deskLayout.title}"
+        } else {
+            ""
+        }
+        return "$base$layoutSuffix"
     }
 
     fun statusBadge(state: ConnectionState, reconnectBanner: String): String = when {
@@ -177,6 +186,7 @@ fun SpatialLaunchScreen(
     onAddHost: () -> Unit,
     onConnectHost: (HostProfile) -> Unit,
     onEditHost: (HostProfile) -> Unit,
+    onPickLanHost: (DiscoveredLanHost) -> Unit = {},
     onReconnectActive: () -> Unit,
     onEditActive: () -> Unit
 ) {
@@ -251,6 +261,13 @@ fun SpatialLaunchScreen(
                                 onEditHost = onEditHost
                             )
                         }
+
+                        if (state.discoveredLanHosts.isNotEmpty()) {
+                            NearbyLanHostsSection(
+                                hosts = state.discoveredLanHosts,
+                                onPickLanHost = onPickLanHost
+                            )
+                        }
                     }
                 }
             }
@@ -298,7 +315,7 @@ private fun LaunchHeaderRow(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 BasicText(
-                    text = "gliff-space",
+                    text = "Gliff Space",
                     style = TextStyle(
                         color = LaunchInkPrimary,
                         fontSize = 48.sp,
@@ -825,5 +842,102 @@ private fun LaunchGhostActionButton(
                 fontWeight = FontWeight.SemiBold
             )
         )
+    }
+}
+
+@Composable
+private fun NearbyLanHostsSection(
+    hosts: List<DiscoveredLanHost>,
+    onPickLanHost: (DiscoveredLanHost) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        BasicText(
+            text = "NEARBY ON LAN (mDNS SSH)",
+            style = TextStyle(
+                color = LaunchInkMuted,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.4.sp
+            )
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            for (item in hosts.take(3)) {
+                val shape = RoundedCornerShape(22.dp)
+                val hoverGroup = remember(item.key) { SpatialHoverEffectGroup.obtain() }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(shape)
+                        .background(LaunchCardRest)
+                        .border(1.dp, LaunchCardBorder, shape)
+                        .spatialHoverEffectGroup(
+                            hoverGroup.behavior(SpatialHoverEffectGroup.Behavior.Trigger)
+                        )
+                        .clickable { onPickLanHost(item) }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(shape)
+                            .spatialHoverEffectGroup(
+                                hoverGroup.behavior(SpatialHoverEffectGroup.Behavior.TriggerAndResponder)
+                            )
+                            .spatialHoverEffect { ctx ->
+                                animation(tween(durationMillis = 120)) {
+                                    alpha(if (ctx.isActive) 1f else 0f)
+                                }
+                            }
+                            .background(LaunchCardHover)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            BasicText(
+                                text = item.serviceName,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(
+                                    color = LaunchInkPrimary,
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                            BasicText(
+                                text = "${item.hostAddress}:${item.port}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(
+                                    color = LaunchInkSecondary,
+                                    fontSize = 17.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            )
+                        }
+                        BasicText(
+                            text = "+ Add",
+                            style = TextStyle(
+                                color = LaunchPicoBlue,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        )
+                    }
+                }
+            }
+        }
     }
 }

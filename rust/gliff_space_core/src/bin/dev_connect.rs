@@ -95,6 +95,7 @@ fn main() -> Result<()> {
         max_height: 2160,
         auto_ack_frames: true,
         monitor_placement: None,
+        prefer_444: false,
     };
 
     let (handle, mut events) = spawn_session(cfg);
@@ -132,12 +133,14 @@ fn main() -> Result<()> {
                 pts_us,
                 keyframe,
                 data,
+                aux_data,
             } => {
                 frames_received += 1;
                 let has_annexb = data.starts_with(&[0, 0, 0, 1]) || data.starts_with(&[0, 0, 1]);
                 println!(
-                    "[video] frame_id={frame_id} pts_us={pts_us} keyframe={keyframe} bytes={} annexb={has_annexb}",
-                    data.len()
+                    "[video] frame_id={frame_id} pts_us={pts_us} keyframe={keyframe} bytes={} aux={} annexb={has_annexb}",
+                    data.len(),
+                    aux_data.len()
                 );
                 if frames_received >= max_frames {
                     println!("[done] received {frames_received} frames; disconnecting cleanly");
@@ -155,9 +158,15 @@ fn main() -> Result<()> {
             SessionEvent::ClipboardText(text) => {
                 println!("[clipboard] remote text ({} bytes)", text.len());
             }
+            SessionEvent::ClipboardImage { mime, data } => {
+                println!("[clipboard] remote image {mime} ({} bytes)", data.len());
+            }
             SessionEvent::AudioPcm(_) => {}
-            SessionEvent::Stats { fps, mbit } => {
-                println!("[stats] {fps:.1} fps, {mbit:.2} Mbit/s");
+            SessionEvent::Stats { fps, mbit, rtt_ms } => {
+                println!("[stats] {fps:.1} fps, {mbit:.2} Mbit/s, rtt={rtt_ms:.1} ms");
+            }
+            SessionEvent::ActionFeedback { message } => {
+                println!("[action] {message}");
             }
             SessionEvent::Error {
                 code,

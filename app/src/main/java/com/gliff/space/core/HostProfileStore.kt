@@ -65,6 +65,17 @@ enum class ResolutionMode {
     CUSTOM
 }
 
+enum class DeskLayoutPreset(
+    val title: String,
+    val subtitle: String,
+    val wingSides: List<WindowSide>
+) {
+    SINGLE("Single Screen", "Main window only", emptyList()),
+    DUAL_LEFT("Dual · Left Wing", "Main + Left headless wing", listOf(WindowSide.LEFT)),
+    DUAL_RIGHT("Dual · Right Wing", "Main + Right headless wing", listOf(WindowSide.RIGHT)),
+    TRIPLE("Triple Desk", "Left + Main + Right wings", listOf(WindowSide.LEFT, WindowSide.RIGHT))
+}
+
 data class HostProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -80,7 +91,9 @@ data class HostProfile(
     val resolutionMode: ResolutionMode = ResolutionMode.MATCH_COMPUTER,
     val fixedWidth: Int = DEFAULT_COMPUTER_WIDTH,
     val fixedHeight: Int = DEFAULT_COMPUTER_HEIGHT,
-    val fixedScale: Float = DEFAULT_COMPUTER_SCALE
+    val fixedScale: Float = DEFAULT_COMPUTER_SCALE,
+    val prefer444: Boolean = true,
+    val deskLayout: DeskLayoutPreset = DeskLayoutPreset.SINGLE
 ) {
     fun displayLabel(): String {
         if (name.isNotBlank()) return name
@@ -138,6 +151,9 @@ class HostProfileStore(context: Context) {
                     val resMode = runCatching {
                         ResolutionMode.valueOf(o.optString("resolutionMode", "MATCH_COMPUTER"))
                     }.getOrDefault(ResolutionMode.MATCH_COMPUTER)
+                    val deskLayout = runCatching {
+                        DeskLayoutPreset.valueOf(o.optString("deskLayout", "SINGLE"))
+                    }.getOrDefault(DeskLayoutPreset.SINGLE)
                     add(
                         HostProfile(
                             id = o.optString("id", UUID.randomUUID().toString()),
@@ -160,7 +176,9 @@ class HostProfileStore(context: Context) {
                             fixedScale = o.optDouble(
                                 "fixedScale",
                                 HostProfile.DEFAULT_COMPUTER_SCALE.toDouble()
-                            ).toFloat()
+                            ).toFloat(),
+                            prefer444 = o.optBoolean("prefer444", true),
+                            deskLayout = deskLayout
                         )
                     )
                 }
@@ -226,6 +244,8 @@ class HostProfileStore(context: Context) {
                 .put("fixedWidth", p.fixedWidth)
                 .put("fixedHeight", p.fixedHeight)
                 .put("fixedScale", p.fixedScale.toDouble())
+                .put("prefer444", p.prefer444)
+                .put("deskLayout", p.deskLayout.name)
             arr.put(o)
         }
         val plaintext = arr.toString(2)

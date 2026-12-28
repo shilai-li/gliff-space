@@ -64,6 +64,46 @@ impl MonitorSide {
     }
 }
 
+/// Safe, fixed remote Omarchy / Hyprland action invoked over the active SSH session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HyprAction {
+    Workspace(u8),
+    LaunchTerminal,
+    LaunchMenu,
+    ToggleLaptopDisplay,
+    LockScreen,
+}
+
+impl HyprAction {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if let Some(rest) = trimmed.strip_prefix("workspace:") {
+            let n: u8 = rest.parse().ok()?;
+            if (1..=10).contains(&n) {
+                return Some(Self::Workspace(n));
+            }
+            return None;
+        }
+        match trimmed {
+            "terminal" => Some(Self::LaunchTerminal),
+            "menu" => Some(Self::LaunchMenu),
+            "toggle_laptop_display" => Some(Self::ToggleLaptopDisplay),
+            "lock" => Some(Self::LockScreen),
+            _ => None,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Workspace(n) => format!("Workspace {n}"),
+            Self::LaunchTerminal => "Opened Terminal".into(),
+            Self::LaunchMenu => "Opened Launcher".into(),
+            Self::ToggleLaptopDisplay => "Toggled Laptop Display".into(),
+            Self::LockScreen => "Locked Screen".into(),
+        }
+    }
+}
+
 /// Requested Hyprland virtual monitor alignment relative to an anchor output (e.g. `eDP-1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorPlacement {
@@ -117,7 +157,7 @@ pub struct SshAudioSpawner {
 
 impl SshAudioSpawner {
     /// Open a new SSH exec channel that creates a dedicated PipeWire/PulseAudio virtual
-    /// output device (`PICO-Headset`), routes default audio to it, and streams 48 kHz
+    /// output device (`Gliff Space Speaker`), routes default audio to it, and streams 48 kHz
     /// 16-bit little-endian stereo PCM from its monitor. Restores the previous default
     /// sink and unloads the virtual sink automatically when the channel closes.
     pub async fn open_pcm_stream(&self) -> Result<Box<dyn AsyncRead + Unpin + Send>> {
@@ -128,7 +168,7 @@ impl SshAudioSpawner {
                     pactl unload-module \"$m\" 2>/dev/null || true; \
                 done; \
                 PREV=$(pactl get-default-sink 2>/dev/null || true); \
-                MOD=$(pactl load-module module-null-sink sink_name=gliff_space_audio sink_properties=device.description=PICO-Headset rate=48000 channels=2 2>/dev/null || true); \
+                MOD=$(pactl load-module module-null-sink sink_name=gliff_space_audio \"sink_properties=device.description=\\\"Gliff\\ Space\\ Speaker\\\"\" rate=48000 channels=2 2>/dev/null || true); \
                 if [ -n \"$MOD\" ]; then \
                     PID=\"\"; \
                     cleanup() { \
@@ -303,6 +343,107 @@ impl SshAudioSpawner {
         } else {
             None
         }
+    }
+
+    /// Open a new SSH exec channel that creates a pure virtual PipeWire/PulseAudio microphone
+    /// (`Gliff Space Mic`) via `module-pipe-source`.
+    ///
+    /// Using `module-pipe-source` creates ONLY an Input source with zero playback `Sink Input`
+    /// and zero Output bus sink, making speaker-loopback echo (e.g. via WirePlumber or
+    /// `Superwhisper Muffle`) physically impossible. When `python3` is present on the host, the
+    /// FIFO is shrunk to 4 KiB (`F_SETPIPE_SZ`) and written non-blockingly so stale audio never
+    /// queues up while no application is actively recording.
+    pub async fn open_mic_stream(&self) -> Result<Box<dyn AsyncWrite + Unpin + Send>> {
+        const MIC_CMD: &str = "sh -c '\
+            export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"; \
+            if ! command -v pactl >/dev/null 2>&1; then exit 127; fi; \
+            for m in $(pactl list short modules 2>/dev/null | awk \"/gliff_space_mic/{print \\$1}\"); do \
+                pactl unload-module \"$m\" 2>/dev/null || true; \
+            done; \
+            PREV=$(pactl get-default-source 2>/dev/null || true); \
+            FIFO=$(mktemp -u \"${XDG_RUNTIME_DIR:-/tmp}/gliff-space-mic.XXXXXX\"); \
+            MOD=$(pactl load-module module-pipe-source source_name=gliff_space_mic file=\"$FIFO\" format=s16le rate=48000 channels=1 \"source_properties=device.description=\\\"Gliff\\ Space\\ Mic\\\"\" 2>/dev/null || true); \
+            if [ -z \"$MOD\" ]; then rm -f \"$FIFO\"; exit 1; fi; \
+            cleanup() { \
+                if [ -n \"$PREV\" ] && [ \"$PREV\" != \"gliff_space_mic\" ]; then \
+                    pactl set-default-source \"$PREV\" 2>/dev/null || true; \
+                fi; \
+                pactl unload-module \"$MOD\" 2>/dev/null || true; \
+                rm -f \"$FIFO\" 2>/dev/null || true; \
+            }; \
+            trap cleanup EXIT INT TERM HUP; \
+            pactl set-source-mute gliff_space_mic 0 2>/dev/null || true; \
+            pactl set-source-volume gliff_space_mic 100% 2>/dev/null || true; \
+            pactl set-default-source gliff_space_mic 2>/dev/null || true; \
+            if command -v python3 >/dev/null 2>&1; then \
+                python3 -c \"
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_NONBLOCK)
+try:
+    fcntl.fcntl(fd, 1031, 4096)
+except OSError:
+    pass
+while True:
+    d = os.read(0, 1920)
+    if not d:
+        break
+    try:
+        os.write(fd, d)
+    except BlockingIOError:
+        pass
+\" \"$FIFO\"; \
+            else \
+                cat > \"$FIFO\"; \
+            fi'";
+
+        let channel = tokio::time::timeout(Duration::from_secs(5), self.session.channel_open_session())
+            .await
+            .context("timed out opening SSH mic channel")?
+            .context("failed to open SSH mic channel")?;
+        tokio::time::timeout(Duration::from_secs(5), channel.exec(true, MIC_CMD))
+            .await
+            .context("timed out starting remote mic sink")?
+            .context("failed to exec remote mic sink")?;
+        Ok(Box::new(channel.into_stream()))
+    }
+
+    /// Execute a safe, predefined Omarchy / Hyprland action over SSH.
+    pub async fn run_hypr_action(&self, action: &HyprAction) -> Result<String> {
+        let cmd = match action {
+            HyprAction::Workspace(n) => format!("hyprctl dispatch workspace {n}"),
+            HyprAction::LaunchTerminal => {
+                "hyprctl dispatch exec 'sh -c \"if command -v xdg-terminal-exec >/dev/null 2>&1; then exec xdg-terminal-exec; elif command -v ghostty >/dev/null 2>&1; then exec ghostty; elif command -v alacritty >/dev/null 2>&1; then exec alacritty; else exec kitty; fi\"'".to_string()
+            }
+            HyprAction::LaunchMenu => {
+                "hyprctl dispatch exec 'sh -c \"if command -v omarchy-launch-walker >/dev/null 2>&1; then exec omarchy-launch-walker; elif command -v walker >/dev/null 2>&1; then exec walker; elif command -v omarchy-menu >/dev/null 2>&1; then exec omarchy-menu; fi\"'".to_string()
+            }
+            HyprAction::ToggleLaptopDisplay => {
+                let monitors_text = run_hyprctl_over_ssh(&self.session, "hyprctl monitors")
+                    .await
+                    .unwrap_or_default();
+                let monitors = parse_hyprctl_monitors_full(&monitors_text);
+                let target = monitors
+                    .iter()
+                    .find(|m| !m.headless && m.name.starts_with("eDP"))
+                    .or_else(|| monitors.iter().find(|m| !m.headless))
+                    .map(|m| m.name.clone())
+                    .context("no physical laptop display found")?;
+                if !target
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+                {
+                    bail!("unexpected display name");
+                }
+                format!("hyprctl dispatch dpms toggle {target}")
+            }
+            HyprAction::LockScreen => {
+                "hyprctl dispatch exec 'sh -c \"if command -v omarchy-lock-screen >/dev/null 2>&1; then exec omarchy-lock-screen; elif command -v hyprlock >/dev/null 2>&1; then exec hyprlock; else exec loginctl lock-session; fi\"'".to_string()
+            }
+        };
+        run_hyprctl_over_ssh(&self.session, &cmd)
+            .await
+            .context("failed to execute Hyprland action over SSH")?;
+        Ok(action.label())
     }
 }
 

@@ -1,6 +1,6 @@
-# gliff-space
+# Gliff Space
 
-An Android Spatial remote-desktop client for the official [`omacom/gliff`](https://github.com/omacom/gliff) server (`gliff-server`), built **exclusively for PICO Space Pro (PICO OS 6.3)**. Stream Hyprland desktops as native 1:1 planar spatial windows with low-latency hardware video, desktop audio, auto-aligned multi-monitor wings, and full hardware keyboard/mouse support.
+An Android Spatial remote-desktop client for the official [`omacom/gliff`](https://github.com/omacom/gliff) server (`gliff-server`), built **exclusively for PICO Space Pro (PICO OS 6.3)**. Stream Omarchy / Hyprland desktops as native 1:1 planar spatial windows with crisp 4:4:4 GPU-recombined video, two-way desktop speaker & headset mic audio, auto-aligned multi-monitor wings, and full hardware keyboard/mouse support.
 
 > **Device Compatibility:** **PICO Space Pro (PICO OS 6.3+)** only. This app relies directly on PICO OS 6.3 Spatial SDK (`6.3.4`, API 35, `arm64-v8a`) APIs (`WindowContainer`, `Augment`, `SpatialContainerUtils`, `Modifier.spatialHoverEffect`) and Qualcomm Snapdragon XR2+ `.low_latency` decoders. Standard Android phones/tablets, older PICO headsets, and other XR platforms are **not** supported.
 
@@ -16,16 +16,21 @@ An Android Spatial remote-desktop client for the official [`omacom/gliff`](https
   - **Mirror (`--output auto`):** Mirrors your host's active Hyprland monitor (e.g. `3072×1920 @ 2×`) while keeping the laptop screen on. Temporarily enables Hyprland software-composited cursors (`cursor:no_hardware_cursors = 1`) over a trap-guarded SSH channel so the authentic native cursor theme renders directly in the stream and restores cleanly on disconnect.
   - **Headless (`--headless`):** Creates a private virtual Hyprland output defaulting to **4K Ultrawide (`3840×1600 @ 2×` → `1920×800 dp`)**, leaving the host's internal screen untouched.
   - **On-the-fly resolution presets (`Res`):** Switch any headless window between `4K Ultrawide (3840×1600 @ 2× / 1.5×)`, `UWQHD (3440×1440 @ 1.5×)`, `Computer Native (3072×1920 @ 2×)`, `HiDPI 16:10 (2560×1600 @ 1.5×)`, `Full HD (1920×1080 @ 1×)`, or `Fit Spatial Window`.
-- **Ultra-Low-Latency Qualcomm Hardware Decode & Fast SSH Pipeline:**
-  - `H264SurfaceDecoder` explicitly selects Qualcomm's dedicated `.low_latency` `MediaCodec` pipeline (`c2.qti.avc.decoder.low_latency`, plus `c2.qti.av1.decoder.low_latency` / `c2.qti.hevc.decoder.low_latency` readiness) on `URGENT_DISPLAY` priority threads, coalescing stale output frames on throttled surfaces (`setFpsDivisor`) and self-recovering cleanly.
-  - Zero-copy direct `ByteBuffer` JNI video/audio delivery, hardware-accelerated AES-GCM SSH cipher preference (`aes128-gcm` / `aes256-gcm`), and a dedicated high-priority `FrameAck` fast lane to keep stock `gliff-server`'s congestion controller smooth at up to 60 fps.
-- **Desktop Audio Streaming (`PICO-Headset`):** Opens a parallel SSH channel on the existing `russh` session that creates a temporary PipeWire/PulseAudio virtual sink (`PICO-Headset`), routes desktop audio to it (silencing laptop speakers), and streams 48 kHz 16-bit stereo PCM on a dedicated `gliff-jni-audio` thread into Android's low-latency `AudioTrack`. Automatically deduplicates audio across multiple spatial windows to the same host and restores the host's previous default sink on mute or disconnect.
-- **Full Keyboard, Mouse & Super-Key Capture:**
-  - Maps Android `KeyEvent` → Linux evdev keycodes (`EvdevKeyMap`), absolute touch/ray/hover, relative captured mouse deltas (`requestPointerCapture()`), and scroll wheels (`InputMapper`).
-  - Optional Android `AccessibilityService` (`GliffKeyCaptureService`) forwards hardware `Super` / `Alt+Tab` shortcuts (`Super+Space`, `Super+Enter`, etc.) straight to Hyprland while `gliff-space` is focused; press **`Shift + Esc`** to release pointer capture and held keys.
-- **Two-Way Clipboard & Encrypted Host Profiles:**
-  - Implements `gliff-proto`'s `Offer` / `Request` / `Data` / `Ack` / `Abort` text clipboard flow with echo suppression.
-  - Saved SSH profiles (including private keys and passwords) are encrypted at rest in `HostProfileStore` using Android Keystore AES-256-GCM (`GLIFFENC1:`), with exponential-backoff auto-reconnect (`ReconnectPolicy`).
+- **Crisp 4:4:4 Text (`Dual420` / AVC444) & Ultra-Low-Latency Qualcomm Hardware Decode:**
+  - Advertises `gliff-proto`'s `ChromaMode::Dual420` (AVC444) when the GPU supports `GL_EXT_YUV_target`, decoding both main and auxiliary streams on Qualcomm's `.low_latency` `MediaCodec` pipelines (`c2.qti.avc/hevc/av1.decoder.low_latency`) and recombining bit-exact BT.709 4:4:4 RGB in a zero-copy OpenGL ES 3.0 shader (`Dual420SurfaceRenderer`), with live toggle and automatic 4:2:0 fallback.
+  - Zero-copy direct `ByteBuffer` JNI video/audio delivery, hardware-accelerated AES-GCM SSH cipher preference (`aes128-gcm` / `aes256-gcm`), ping/pong RTT telemetry, and a dedicated high-priority `FrameAck` fast lane to keep stock `gliff-server`'s congestion controller smooth at up to 60 fps.
+- **Two-Way PipeWire Audio (`Gliff Space Speaker` & `Gliff Space Mic`):**
+  - **Desktop Speaker (`Gliff Space Speaker`):** Opens a parallel SSH channel creating a temporary PipeWire/PulseAudio virtual sink, routes desktop audio to it (silencing laptop speakers), and streams 48 kHz 16-bit stereo PCM on a dedicated `gliff-jni-audio` thread into Android's low-latency `AudioTrack` (deduplicated per host via `HostAudioCoordinator`).
+  - **Headset Microphone (`Gliff Space Mic`):** Streams PICO Space Pro's microphone (48 kHz mono PCM with hardware AEC & noise suppression) into a pure virtual PipeWire input source (`media.class=Audio/Source/Virtual`, adding zero clutter to Output devices) for Linux voice calls and dictation, restoring defaults automatically on mute or disconnect.
+- **Omarchy Controls, Saved Multi-Wing Desk Presets & LAN Discovery:**
+  - Floating **Omarchy** Cloud Crystal sheet provides live stream telemetry (`codec`, `4:4:4`/`4:2:0`, `FPS`, `Mbps`, `RTT`), one-pinch Hyprland workspace switching (`1`–`9`), quick actions (`Terminal`, `App Launcher`, `Toggle Laptop Display` DPMS, `Lock Screen`), and saved **Spatial Desk Layout Presets** (`Single Screen`, `Dual · Left Wing`, `Dual · Right Wing`, `Triple Desk`).
+  - Automatic LAN mDNS (`_ssh._tcp.`) discovery surfaces nearby Linux / Omarchy machines on the launch screen for one-pinch setup.
+- **Full Keyboard, Mouse, Virtual IME & Super-Key Capture:**
+  - Maps Android `KeyEvent` → Linux evdev keycodes (`EvdevKeyMap`), absolute touch/ray/hover, relative captured mouse deltas (`requestPointerCapture()`), scroll wheels (`InputMapper`), and PICO virtual keyboard + modifier strip + voice IME.
+  - Optional Android `AccessibilityService` (`Gliff Space Super Key Capture`) forwards hardware `Super` / `Alt+Tab` shortcuts (`Super+Space`, `Super+Enter`, etc.) straight to Hyprland while Gliff Space is focused; press **`Shift + Esc`** to release pointer capture and held keys.
+- **Two-Way Text & Image Clipboard + Encrypted Host Profiles:**
+  - Implements `gliff-proto`'s `Offer` / `Request` / `Data` / `Ack` / `Abort` flow for both UTF-8 text and PNG screenshots/images (`image/png`) with echo suppression.
+  - Saved SSH profiles (including private keys, passwords, 4:4:4 preference, and desk layout) are encrypted at rest in `HostProfileStore` using Android Keystore AES-256-GCM (`GLIFFENC1:`), with exponential-backoff auto-reconnect (`ReconnectPolicy`).
 
 ## Architecture
 

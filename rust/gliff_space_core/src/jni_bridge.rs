@@ -5,14 +5,15 @@ use std::sync::atomic::Ordering;
 use std::sync::Once;
 use std::thread;
 
-use gliff_proto::{Axis, Codec};
-use jni::objects::{GlobalRef, JClass, JMethodID, JObject, JString, JValue};
+use bytes::Bytes;
+use gliff_proto::{Axis, ChromaMode, Codec};
+use jni::objects::{GlobalRef, JByteArray, JClass, JMethodID, JObject, JString, JValue};
 use jni::signature::{Primitive, ReturnType};
 use jni::sys::{jboolean, jdouble, jfloat, jint, jlong, jvalue, JNI_VERSION_1_6};
 use jni::{JNIEnv, JavaVM};
 
 use crate::protocol::{SessionCommand, SessionConfig, SessionEvent};
-use crate::transport::{MonitorPlacement, MonitorSide, TransportConfig};
+use crate::transport::{HyprAction, MonitorPlacement, MonitorSide, TransportConfig};
 use crate::{spawn_session_with_audio, SessionHandle};
 
 static INIT_LOGGER: Once = Once::new();
@@ -87,10 +88,13 @@ impl CallbackMethodIds {
             res
         };
         let mids = Self {
-            on_video_frame: lookup("onVideoFrame", "(JJZLjava/nio/ByteBuffer;)Z"),
+            on_video_frame: lookup(
+                "onVideoFrame",
+                "(JJZLjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)Z",
+            ),
             on_cursor_pos: lookup("onCursorPos", "(DDIZ)V"),
             on_audio_pcm: lookup("onAudioPcm", "(Ljava/nio/ByteBuffer;I)V"),
-            on_stats: lookup("onStats", "(FF)V"),
+            on_stats: lookup("onStats", "(FFF)V"),
         };
         let _ = env.delete_local_ref(cls);
         mids
@@ -366,6 +370,7 @@ fn dispatch_event(
         }
         SessionEvent::StreamConfig {
             codec,
+            chroma,
             width,
             height,
             view_width,
@@ -373,21 +378,31 @@ fn dispatch_event(
             scale_milli,
             fps_cap,
             extradata,
+            aux_extradata,
         } => {
             let mime = match codec {
                 Codec::Av1 => "video/av01",
                 Codec::H265 => "video/hevc",
                 _ => "video/avc",
             };
-            if let (Ok(jmime), Ok(jextra)) =
-                (env.new_string(mime), env.byte_array_from_slice(&extradata))
-            {
+            let chroma_label = match chroma {
+                ChromaMode::Dual420 => "dual420",
+                ChromaMode::Native444 => "native444",
+                ChromaMode::Single420 => "single420",
+            };
+            if let (Ok(jmime), Ok(jchroma), Ok(jextra), Ok(jaux)) = (
+                env.new_string(mime),
+                env.new_string(chroma_label),
+                env.byte_array_from_slice(&extradata),
+                env.byte_array_from_slice(&aux_extradata),
+            ) {
                 let _ = env.call_method(
                     obj,
                     "onStreamConfig",
-                    "(Ljava/lang/String;IIIIII[B)V",
+                    "(Ljava/lang/String;Ljava/lang/String;IIIIII[B[B)V",
                     &[
                         JValue::Object(&jmime),
+                        JValue::Object(&jchroma),
                         JValue::Int(width as jint),
                         JValue::Int(height as jint),
                         JValue::Int(view_width as jint),
@@ -395,10 +410,13 @@ fn dispatch_event(
                         JValue::Int(scale_milli as jint),
                         JValue::Int(fps_cap as jint),
                         JValue::Object(&jextra),
+                        JValue::Object(&jaux),
                     ],
                 );
                 let _ = env.delete_local_ref(jmime);
+                let _ = env.delete_local_ref(jchroma);
                 let _ = env.delete_local_ref(jextra);
+                let _ = env.delete_local_ref(jaux);
             }
             true
         }
@@ -407,21 +425,35 @@ fn dispatch_event(
             pts_us,
             keyframe,
             data,
+            aux_data,
         } => {
             if data.is_empty() {
                 return false;
             }
-            // SAFETY: `data` stays alive for the synchronous duration of `onVideoFrame`, which
-            // copies straight into MediaCodec's input ByteBuffer without allocating a Java ByteArray.
+            // SAFETY: `data` and `aux_data` stay alive for the synchronous duration of
+            // `onVideoFrame`, copying straight into MediaCodec input buffers without Java arrays.
             if let Ok(jbuf) =
                 unsafe { env.new_direct_byte_buffer(data.as_ptr() as *mut u8, data.len()) }
             {
+                let jaux_opt = if !aux_data.is_empty() {
+                    unsafe {
+                        env.new_direct_byte_buffer(aux_data.as_ptr() as *mut u8, aux_data.len())
+                    }
+                    .ok()
+                } else {
+                    None
+                };
                 let accepted = if let Some(mid) = mids.on_video_frame {
                     let args = [
                         jvalue { j: frame_id as jlong },
                         jvalue { j: pts_us as jlong },
                         jvalue { z: keyframe as jboolean },
                         jvalue { l: jbuf.as_raw() },
+                        jvalue {
+                            l: jaux_opt
+                                .as_ref()
+                                .map_or(std::ptr::null_mut(), |b| b.as_raw()),
+                        },
                     ];
                     unsafe {
                         env.call_method_unchecked(
@@ -434,20 +466,29 @@ fn dispatch_event(
                     .and_then(|v| v.z())
                     .unwrap_or(false)
                 } else {
+                    let null_obj = JObject::null();
+                    let aux_obj = jaux_opt
+                        .as_ref()
+                        .map(|b| b.as_ref())
+                        .unwrap_or(&null_obj);
                     env.call_method(
                         obj,
                         "onVideoFrame",
-                        "(JJZLjava/nio/ByteBuffer;)Z",
+                        "(JJZLjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)Z",
                         &[
                             JValue::Long(frame_id as jlong),
                             JValue::Long(pts_us as jlong),
                             JValue::Bool(keyframe as u8),
                             JValue::Object(&jbuf),
+                            JValue::Object(aux_obj),
                         ],
                     )
                     .and_then(|v| v.z())
                     .unwrap_or(false)
                 };
+                if let Some(jaux) = jaux_opt {
+                    let _ = env.delete_local_ref(jaux);
+                }
                 let _ = env.delete_local_ref(jbuf);
                 accepted
             } else {
@@ -528,13 +569,32 @@ fn dispatch_event(
             }
             true
         }
+        SessionEvent::ClipboardImage { mime, data } => {
+            if let (Ok(jmime), Ok(jdata)) =
+                (env.new_string(mime), env.byte_array_from_slice(&data))
+            {
+                let _ = env.call_method(
+                    obj,
+                    "onClipboardImage",
+                    "(Ljava/lang/String;[B)V",
+                    &[JValue::Object(&jmime), JValue::Object(&jdata)],
+                );
+                let _ = env.delete_local_ref(jmime);
+                let _ = env.delete_local_ref(jdata);
+            }
+            true
+        }
         SessionEvent::AudioPcm(pcm) => {
             dispatch_audio_pcm(env, cb, mids, audio_buf, &pcm);
             true
         }
-        SessionEvent::Stats { fps, mbit } => {
+        SessionEvent::Stats { fps, mbit, rtt_ms } => {
             if let Some(mid) = mids.on_stats {
-                let args = [jvalue { f: fps }, jvalue { f: mbit }];
+                let args = [
+                    jvalue { f: fps },
+                    jvalue { f: mbit },
+                    jvalue { f: rtt_ms },
+                ];
                 let _ = unsafe {
                     env.call_method_unchecked(
                         obj,
@@ -547,9 +607,25 @@ fn dispatch_event(
                 let _ = env.call_method(
                     obj,
                     "onStats",
-                    "(FF)V",
-                    &[JValue::Float(fps), JValue::Float(mbit)],
+                    "(FFF)V",
+                    &[
+                        JValue::Float(fps),
+                        JValue::Float(mbit),
+                        JValue::Float(rtt_ms),
+                    ],
                 );
+            }
+            true
+        }
+        SessionEvent::ActionFeedback { message } => {
+            if let Ok(jmsg) = env.new_string(message) {
+                let _ = env.call_method(
+                    obj,
+                    "onActionFeedback",
+                    "(Ljava/lang/String;)V",
+                    &[JValue::Object(&jmsg)],
+                );
+                let _ = env.delete_local_ref(jmsg);
             }
             true
         }
@@ -587,6 +663,7 @@ unsafe fn with_handle(handle: jlong, f: impl FnOnce(&SessionHandle)) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[no_mangle]
 pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeStartTcpSession(
     mut env: JNIEnv,
@@ -597,6 +674,7 @@ pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeStartTcpSess
     init_scale: jfloat,
     max_width: jint,
     max_height: jint,
+    prefer_444: jboolean,
     callback: JObject,
 ) -> jlong {
     let cfg = SessionConfig {
@@ -610,6 +688,7 @@ pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeStartTcpSess
         max_height: max_height.max(64) as u32,
         auto_ack_frames: false,
         monitor_placement: None,
+        prefer_444: prefer_444 != 0,
     };
     start_with_config(&mut env, cfg, callback)
 }
@@ -634,6 +713,7 @@ pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeStartSshSess
     max_height: jint,
     monitor_side: JString,
     anchor_output: JString,
+    prefer_444: jboolean,
     callback: JObject,
 ) -> jlong {
     let side_raw = get_string(&mut env, monitor_side);
@@ -660,6 +740,7 @@ pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeStartSshSess
         max_height: max_height.max(64) as u32,
         auto_ack_frames: false,
         monitor_placement,
+        prefer_444: prefer_444 != 0,
     };
     start_with_config(&mut env, cfg, callback)
 }
@@ -810,6 +891,34 @@ pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeSendClipboar
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeSendClipboardImage(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    mime: JString,
+    data: JByteArray,
+) {
+    let mime = get_string(&mut env, mime);
+    if mime.is_empty() || data.is_null() {
+        return;
+    }
+    let Ok(bytes) = env.convert_byte_array(&data) else {
+        return;
+    };
+    if bytes.is_empty() {
+        return;
+    }
+    unsafe {
+        with_handle(handle, |h| {
+            h.send(SessionCommand::ClipboardImage {
+                mime,
+                data: Bytes::from(bytes),
+            });
+        });
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeSetVideoActive(
     _env: JNIEnv,
     _class: JClass,
@@ -833,6 +942,64 @@ pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeSetAudioEnab
     unsafe {
         with_handle(handle, |h| {
             h.send(SessionCommand::SetAudioEnabled(enabled != 0));
+        });
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeSetMicEnabled(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    enabled: jboolean,
+) {
+    unsafe {
+        with_handle(handle, |h| {
+            h.send(SessionCommand::SetMicEnabled(enabled != 0));
+        });
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeSendMicPcm(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    pcm: JByteArray,
+    length: jint,
+) {
+    if pcm.is_null() || length <= 0 {
+        return;
+    }
+    let Ok(mut bytes) = env.convert_byte_array(&pcm) else {
+        return;
+    };
+    let clamped = (length as usize).min(bytes.len());
+    bytes.truncate(clamped);
+    if bytes.is_empty() {
+        return;
+    }
+    unsafe {
+        with_handle(handle, |h| {
+            h.send(SessionCommand::MicPcm(Bytes::from(bytes)));
+        });
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeRunHyprAction(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    action: JString,
+) {
+    let raw = get_string(&mut env, action);
+    let Some(parsed) = HyprAction::parse(&raw) else {
+        return;
+    };
+    unsafe {
+        with_handle(handle, |h| {
+            h.send(SessionCommand::RunHyprAction(parsed));
         });
     }
 }

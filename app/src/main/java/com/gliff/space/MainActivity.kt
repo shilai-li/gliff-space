@@ -1,6 +1,8 @@
 package com.gliff.space
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
@@ -17,11 +19,17 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.content.ContextCompat
 import com.gliff.space.audio.HostAudioCoordinator
+import com.gliff.space.audio.HostMicCoordinator
 import com.gliff.space.audio.PcmAudioPlayer
+import com.gliff.space.audio.PcmMicRecorder
 import com.gliff.space.core.ConnectionState
+import com.gliff.space.core.DeskLayoutPreset
+import com.gliff.space.core.DiscoveredLanHost
 import com.gliff.space.core.HostProfile
 import com.gliff.space.core.HostProfileStore
+import com.gliff.space.core.LanHostDiscovery
 import com.gliff.space.core.ReconnectPolicy
 import com.gliff.space.core.ResolutionMode
 import com.gliff.space.core.SessionTab
@@ -43,6 +51,7 @@ import com.gliff.space.ui.ControlBarUiState
 import com.gliff.space.ui.HostEditorSheetState
 import com.gliff.space.ui.LaunchScreenFormatter
 import com.gliff.space.ui.LaunchScreenUiState
+import com.gliff.space.ui.OmarchySheetUiState
 import com.gliff.space.ui.ResolutionPreset
 import com.gliff.space.ui.ResolutionSheetUiState
 import com.gliff.space.ui.SpatialBottomSheetAugment
@@ -50,6 +59,7 @@ import com.gliff.space.ui.SpatialControlAugment
 import com.gliff.space.ui.SpatialLaunchScreen
 import com.gliff.space.ui.TabChipUi
 import com.gliff.space.video.DesktopSurfaceView
+import com.gliff.space.video.Dual420SurfaceRenderer
 import com.gliff.space.video.H264SurfaceDecoder
 import com.gliff.space.video.SpatialWindowSizing
 import com.pico.spatial.ui.platform.containers.openWindowContainer
@@ -77,8 +87,10 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private lateinit var profileStore: HostProfileStore
     private lateinit var decoder: H264SurfaceDecoder
     private lateinit var audioPlayer: PcmAudioPlayer
+    private lateinit var micRecorder: PcmMicRecorder
     private lateinit var inputMapper: InputMapper
     private lateinit var clipboardBridge: ClipboardBridge
+    private lateinit var lanHostDiscovery: LanHostDiscovery
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
@@ -86,6 +98,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     }
     private val tabs = ArrayList<SessionTab>()
     private val everConnectedTabs = HashSet<String>()
+    private val deskLayoutLaunchedTabs = HashSet<String>()
     private val reconnectAttempts = HashMap<String, Int>()
     private val reconnectRunnables = HashMap<String, Runnable>()
     private val reconnectLabels = HashMap<String, String>()
@@ -95,7 +108,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private val launchScreenState = mutableStateOf(LaunchScreenUiState())
     private val activeBottomPanel = mutableStateOf(ActiveBottomPanel.NONE)
     private val resolutionSheetState = mutableStateOf(ResolutionSheetUiState())
+    private val omarchySheetState = mutableStateOf(OmarchySheetUiState())
     private val hostEditorSheetState = mutableStateOf(HostEditorSheetState())
+    private var discoveredLanHosts: List<DiscoveredLanHost> = emptyList()
     private var editorSessionCounter = 0
     private var importedKeyCounter = 0
     @Volatile
@@ -118,6 +133,18 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private var assignedAnchorOutput: String = ""
     private val wingSlotListener: () -> Unit = {
         mainHandler.post { refreshUi() }
+    }
+
+    private val requestMicPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val tab = activeTab
+        if (granted && tab != null && tab.state == ConnectionState.CONNECTED) {
+            enableTabMic(tab)
+            refreshUi()
+        } else if (!granted) {
+            showHint(getString(R.string.mic_permission_hint))
+        }
     }
 
     private val keyCaptureTarget = object : GliffKeyCaptureBridge.Target {
@@ -175,6 +202,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             }
         )
         audioPlayer = PcmAudioPlayer()
+        micRecorder = PcmMicRecorder { pcm, length ->
+            activeTab?.sendMicPcm(pcm, length)
+        }
 
         inputMapper = InputMapper(object : InputSink {
             override fun sendKey(evdevCode: Int, pressed: Boolean) {
@@ -237,10 +267,23 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             }
         })
 
-        clipboardBridge = ClipboardBridge(this) { localText ->
-            activeTab?.sendClipboardText(localText)
-        }
+        clipboardBridge = ClipboardBridge(
+            context = this,
+            onLocalTextChanged = { localText ->
+                activeTab?.sendClipboardText(localText)
+            },
+            onLocalImageChanged = { mime, bytes ->
+                activeTab?.sendClipboardImage(mime, bytes)
+            }
+        )
         clipboardBridge.start()
+
+        lanHostDiscovery = LanHostDiscovery(this) { hosts ->
+            mainHandler.post {
+                discoveredLanHosts = hosts
+                refreshUi()
+            }
+        }
 
         binding.desktopSurface.listener = this
         binding.desktopSurface.inputMapper = inputMapper
@@ -284,6 +327,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                     }
                 },
                 onEditHost = { profile -> openProfileEditor(profile) },
+                onPickLanHost = { lanHost -> openProfileEditor(null, prefillLan = lanHost) },
                 onReconnectActive = {
                     activeTab?.let { connectTab(it, fromAutoReconnect = false) }
                 },
@@ -327,6 +371,8 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 },
                 onKeysClick = { handleKeysToggle() },
                 onAudioClick = { handleAudioToggle() },
+                onMicClick = { handleMicToggle() },
+                onOmarchyClick = { toggleOmarchySheet() },
                 onCaptureClick = {
                     dismissBottomPanel()
                     keyCapturePaused = false
@@ -360,8 +406,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             SpatialBottomSheetAugment(
                 activePanel = activeBottomPanel.value,
                 resolutionState = resolutionSheetState.value,
+                omarchyState = omarchySheetState.value,
                 editorState = hostEditorSheetState.value,
                 onSelectResolution = { preset -> applyResolutionPreset(preset) },
+                onRunHyprAction = { action -> handleHyprAction(action) },
+                onToggle444 = { enabled -> handleToggle444(enabled) },
+                onApplyDeskLayout = { preset -> applyDeskLayoutPreset(preset) },
                 onRequestImportKey = {
                     pendingKeyCallback = { pem ->
                         hostEditorSheetState.value = hostEditorSheetState.value.copy(
@@ -432,11 +482,13 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         activityResumed = true
         updateKeyCaptureRegistration()
         refreshUi()
+        updateLanDiscoveryState()
     }
 
     override fun onPause() {
         super.onPause()
         activityResumed = false
+        lanHostDiscovery.stop()
         setSoftKeyboardVisible(false)
         updateKeyCaptureRegistration()
         inputMapper.releaseAllHeldKeys()
@@ -518,9 +570,13 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         reconnectAttempts.clear()
         reconnectLabels.clear()
         everConnectedTabs.clear()
-        clipboardBridge.stop()
+        deskLayoutLaunchedTabs.clear()
+        lanHostDiscovery.release()
+        clipboardBridge.release()
+        micRecorder.stop()
         tabs.forEach { tab ->
             HostAudioCoordinator.release(hostAudioKey(tab), tab.tabId)
+            HostMicCoordinator.release(hostAudioKey(tab), tab.tabId)
             tab.disconnect(userInitiated = true)
         }
         tabs.clear()
@@ -537,6 +593,144 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             enableTabAudio(tab, claim = true)
         }
         refreshUi()
+    }
+
+    private fun handleMicToggle() {
+        val tab = activeTab ?: return
+        if (tab.profile.transportType != TransportType.SSH || tab.state != ConnectionState.CONNECTED) {
+            return
+        }
+        if (tab.micEnabled) {
+            disableTabMic(tab)
+            refreshUi()
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            enableTabMic(tab)
+            refreshUi()
+        } else {
+            requestMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun enableTabMic(tab: SessionTab) {
+        if (tab.profile.transportType != TransportType.SSH || tab.state != ConnectionState.CONNECTED) {
+            return
+        }
+        val key = hostAudioKey(tab)
+        HostMicCoordinator.claim(key, tab.tabId) {
+            mainHandler.post {
+                tab.setMicEnabled(false)
+                if (tab === activeTab) {
+                    micRecorder.stop()
+                    refreshUi()
+                }
+            }
+        }
+        tab.setMicEnabled(true)
+        if (!micRecorder.start()) {
+            HostMicCoordinator.release(key, tab.tabId)
+            tab.setMicEnabled(false)
+            showHint("Could not start headset microphone")
+        }
+    }
+
+    private fun disableTabMic(tab: SessionTab) {
+        HostMicCoordinator.release(hostAudioKey(tab), tab.tabId)
+        tab.setMicEnabled(false)
+        if (tab === activeTab) {
+            micRecorder.stop()
+        }
+    }
+
+    private fun toggleOmarchySheet() {
+        if (activeTab == null) return
+        if (activeBottomPanel.value == ActiveBottomPanel.OMARCHY) {
+            dismissBottomPanel()
+            return
+        }
+        barCollapsed = false
+        syncOmarchySheetState()
+        activeBottomPanel.value = ActiveBottomPanel.OMARCHY
+        updateKeyCaptureRegistration()
+        refreshUi()
+    }
+
+    private fun syncOmarchySheetState() {
+        val tab = activeTab ?: return
+        val geom = tab.geometry
+        val resText = if (tab.state == ConnectionState.CONNECTED) {
+            val scale = geom.scaleMilli / 1000f
+            val scaleStr = if (scale % 1f == 0f) "${scale.toInt()}×" else "%.1f×".format(scale)
+            "${geom.streamWidth}×${geom.streamHeight} @ $scaleStr"
+        } else {
+            "—"
+        }
+        omarchySheetState.value = OmarchySheetUiState(
+            codecLabel = geom.codecDisplayLabel,
+            chromaLabel = geom.chromaDisplayLabel,
+            pipelineLabel = tab.serverPipeline.ifBlank { "GPU" }.uppercase(),
+            resolutionLabel = resText,
+            fps = tab.fps,
+            mbit = tab.mbit,
+            rttMs = tab.rttMs,
+            prefer444 = tab.profile.prefer444,
+            hardware444Supported = Dual420SurfaceRenderer.isHardware444Supported(),
+            deskLayout = tab.profile.deskLayout,
+            isSsh = tab.profile.transportType == TransportType.SSH,
+            isHeadless = tab.headless,
+            leftWingOpen = SpatialWindowSlotPlanner.isOpen(WindowSide.LEFT),
+            rightWingOpen = SpatialWindowSlotPlanner.isOpen(WindowSide.RIGHT)
+        )
+    }
+
+    private fun handleHyprAction(action: String) {
+        val tab = activeTab ?: return
+        if (tab.state != ConnectionState.CONNECTED || tab.profile.transportType != TransportType.SSH) {
+            return
+        }
+        tab.runHyprAction(action)
+    }
+
+    private fun handleToggle444(enabled: Boolean) {
+        val tab = activeTab ?: return
+        if (tab.profile.prefer444 == enabled) return
+        tab.profile = tab.profile.copy(prefer444 = enabled)
+        if (!tab.ephemeralOverrides && profileStore.loadAll().any { it.id == tab.profile.id }) {
+            profileStore.save(tab.profile)
+        }
+        showHint(if (enabled) "Switching to 4:4:4 crisp text…" else "Switching to 4:2:0 stream…")
+        connectTab(tab, fromAutoReconnect = false)
+        syncOmarchySheetState()
+    }
+
+    private fun applyDeskLayoutPreset(preset: DeskLayoutPreset) {
+        val tab = activeTab ?: return
+        tab.profile = tab.profile.copy(deskLayout = preset)
+        if (!tab.ephemeralOverrides && profileStore.loadAll().any { it.id == tab.profile.id }) {
+            profileStore.save(tab.profile)
+        }
+        for (side in preset.wingSides) {
+            if (!SpatialWindowSlotPlanner.isOpen(side)) {
+                spawnSpatialWindow(tab, side)
+            }
+        }
+        syncOmarchySheetState()
+        refreshUi()
+        showHint("Desk layout: ${preset.title}")
+    }
+
+    private fun updateLanDiscoveryState() {
+        val isConnected = activeTab?.state == ConnectionState.CONNECTED
+        if (activityResumed && !isConnected) {
+            lanHostDiscovery.start()
+        } else {
+            lanHostDiscovery.stop()
+        }
     }
 
     private fun setSoftKeyboardVisible(visible: Boolean) {
@@ -661,7 +855,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     // --- Profile & Tab Management ---
 
-    private fun openProfileEditor(existing: HostProfile?) {
+    private fun openProfileEditor(existing: HostProfile?, prefillLan: DiscoveredLanHost? = null) {
         barCollapsed = false
         setSoftKeyboardVisible(false)
         if (binding.desktopSurface.hasPointerCapture()) {
@@ -671,7 +865,10 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         inputMapper.releaseAllButtons()
         hostEditorSheetState.value = HostEditorSheetState(
             sessionNonce = ++editorSessionCounter,
-            existingProfile = existing
+            existingProfile = existing,
+            prefillName = prefillLan?.serviceName.orEmpty(),
+            prefillHost = prefillLan?.hostAddress.orEmpty(),
+            prefillPort = prefillLan?.port ?: 22
         )
         activeBottomPanel.value = if (existing == null) {
             ActiveBottomPanel.ADD_HOST
@@ -746,12 +943,14 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             surfaceHeight = surfH,
             surfaceScale = binding.desktopSurface.currentDisplayScale()
         )
+        val want444 = tab.profile.prefer444 && Dual420SurfaceRenderer.isHardware444Supported()
         tab.connect(
             initWidth = initW,
             initHeight = initH,
             initScale = initScale,
             monitorSide = assignedWingSide?.name.orEmpty(),
-            anchorOutput = assignedAnchorOutput
+            anchorOutput = assignedAnchorOutput,
+            prefer444 = want444
         )
         syncVideoActiveFlags()
         refreshUi()
@@ -882,6 +1081,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         inputMapper.releaseAllHeldKeys()
         inputMapper.releaseAllButtons()
         audioPlayer.stopAndClear()
+        activeTab?.let { prev ->
+            if (prev.micEnabled) disableTabMic(prev)
+        }
         activeTab = tab
         if (tab == null || tab.state != ConnectionState.CONNECTED) {
             setSoftKeyboardVisible(false)
@@ -900,7 +1102,14 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             binding.desktopSurface.applyRemoteCursor(tab.cursorBitmap, tab.cursorHotX, tab.cursorHotY)
 
             if (tab.state == ConnectionState.CONNECTED) {
-                decoder.resetForTabSwitch(geom.streamWidth, geom.streamHeight, geom.extradata, geom.codecMime)
+                decoder.resetForTabSwitch(
+                    width = geom.streamWidth,
+                    height = geom.streamHeight,
+                    extradata = geom.extradata,
+                    mimeType = geom.codecMime,
+                    dual420 = geom.isDual420,
+                    auxExtradata = geom.auxExtradata
+                )
                 if (tab.profile.resolutionMode == ResolutionMode.FIT_WINDOW) {
                     val (w, h) = binding.desktopSurface.currentSurfaceSize()
                     if (w >= 64 && h >= 64 && (w != geom.viewWidth || h != geom.viewHeight)) {
@@ -920,7 +1129,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         if (idx < 0) return
         cancelAutoReconnect(tab.tabId, resetAttempts = true)
         everConnectedTabs.remove(tab.tabId)
+        deskLayoutLaunchedTabs.remove(tab.tabId)
         disableTabAudio(tab)
+        disableTabMic(tab)
         tab.disconnect(userInitiated = true)
         tabs.removeAt(idx)
         if (activeTab === tab) {
@@ -940,7 +1151,14 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         activeTab?.let { tab ->
             if (tab.state == ConnectionState.CONNECTED) {
                 val geom = tab.geometry
-                decoder.onStreamConfig(geom.streamWidth, geom.streamHeight, geom.extradata, geom.codecMime)
+                decoder.onStreamConfig(
+                    width = geom.streamWidth,
+                    height = geom.streamHeight,
+                    extradata = geom.extradata,
+                    mimeType = geom.codecMime,
+                    dual420 = geom.isDual420,
+                    auxExtradata = geom.auxExtradata
+                )
                 if (tab.profile.resolutionMode == ResolutionMode.FIT_WINDOW && width >= 64 && height >= 64) {
                     tab.sendResize(width, height, scale)
                 }
@@ -1011,12 +1229,25 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                     enableTabAudio(tab, claim = false)
                     clipboardBridge.pushCurrentLocalText()
                     binding.desktopSurface.requestFocus()
+                    // Auto-open saved multi-wing desk layout once on the root window
+                    if (assignedWingSide == null &&
+                        tab.profile.deskLayout.wingSides.isNotEmpty() &&
+                        deskLayoutLaunchedTabs.add(tab.tabId)
+                    ) {
+                        for (side in tab.profile.deskLayout.wingSides) {
+                            if (!SpatialWindowSlotPlanner.isOpen(side)) {
+                                spawnSpatialWindow(tab, side)
+                            }
+                        }
+                    }
                 } else if (tab.state != ConnectionState.CONNECTED) {
                     setSoftKeyboardVisible(false)
                     disableTabAudio(tab)
+                    disableTabMic(tab)
                     barCollapsed = false
                 }
                 updateKeyCaptureRegistration()
+                updateLanDiscoveryState()
             }
             refreshUi()
         }
@@ -1029,6 +1260,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 val summary = tab.statsSummary()
                 if (statsSummaryState.value != summary) {
                     statsSummaryState.value = summary
+                }
+                if (activeBottomPanel.value == ActiveBottomPanel.OMARCHY) {
+                    syncOmarchySheetState()
                 }
             }
         }
@@ -1050,7 +1284,14 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     override fun onTabStreamConfig(tab: SessionTab, geometry: StreamGeometry) {
         if (tab === activeTab) {
-            decoder.onStreamConfig(geometry.streamWidth, geometry.streamHeight, geometry.extradata, geometry.codecMime)
+            decoder.onStreamConfig(
+                width = geometry.streamWidth,
+                height = geometry.streamHeight,
+                extradata = geometry.extradata,
+                mimeType = geometry.codecMime,
+                dual420 = geometry.isDual420,
+                auxExtradata = geometry.auxExtradata
+            )
             mainHandler.post {
                 inputMapper.updateRemoteGeometry(geometry.logicalWidth, geometry.logicalHeight)
                 binding.desktopSurface.updateRemoteViewSize(geometry.viewWidth, geometry.viewHeight)
@@ -1100,10 +1341,11 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         frameId: Long,
         ptsUs: Long,
         keyframe: Boolean,
-        data: ByteBuffer
+        data: ByteBuffer,
+        auxData: ByteBuffer?
     ): Boolean {
         return if (tab === activeTab && surfaceReady) {
-            decoder.decodeFrame(ptsUs, keyframe, data)
+            decoder.decodeFrame(ptsUs, keyframe, data, auxData)
         } else {
             false
         }
@@ -1211,9 +1453,22 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         }
     }
 
+    override fun onTabClipboardImage(tab: SessionTab, mime: String, data: ByteArray) {
+        if (tab === activeTab) {
+            clipboardBridge.applyRemoteImage(mime, data)
+            mainHandler.post { showHint("Copied image from Omarchy") }
+        }
+    }
+
     override fun onTabAudioPcm(tab: SessionTab, pcm: ByteBuffer, length: Int) {
         if (tab === activeTab && tab.audioEnabled) {
             audioPlayer.enqueue(pcm, length)
+        }
+    }
+
+    override fun onTabActionFeedback(tab: SessionTab, message: String) {
+        if (tab === activeTab && message.isNotBlank()) {
+            mainHandler.post { showHint(message) }
         }
     }
 
@@ -1286,6 +1541,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         } else {
             getString(R.string.audio_muted)
         }
+        val micEnabled = showAudio && tab?.micEnabled == true
+        val micLabel = if (micEnabled) {
+            getString(R.string.mic_on)
+        } else {
+            getString(R.string.mic_off)
+        }
         val captureLabel = if (pointerCaptured) {
             getString(R.string.release_mouse)
         } else {
@@ -1295,6 +1556,8 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
         if (activeBottomPanel.value == ActiveBottomPanel.RESOLUTION) {
             syncResolutionSheetState()
+        } else if (activeBottomPanel.value == ActiveBottomPanel.OMARCHY) {
+            syncOmarchySheetState()
         }
 
         val nextStats = if (isConnected) tab?.statsSummary().orEmpty() else ""
@@ -1323,6 +1586,10 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             showAudio = showAudio,
             audioLabel = audioLabel,
             audioEnabled = audioEnabled,
+            showMic = showAudio,
+            micLabel = micLabel,
+            micEnabled = micEnabled,
+            showOmarchy = isConnected,
             captureLabel = captureLabel,
             pointerCaptured = pointerCaptured,
             leftWingOpen = SpatialWindowSlotPlanner.isOpen(WindowSide.LEFT),
@@ -1340,6 +1607,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         lastCursorY = Double.NaN
         hideCursorOverlay()
         binding.launchComposeView.visibility = View.VISIBLE
+        val savedProfiles = profileStore.loadAll()
+        val savedKeys = savedProfiles.map { "${it.host.lowercase()}:${it.port}" }.toSet()
+        val nearbyLan = discoveredLanHosts.filterNot { it.key.lowercase() in savedKeys }
         val activeSessionBanner = tab?.let {
             ActiveSessionBannerUi(
                 profile = it.profile,
@@ -1355,7 +1625,8 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         }
         launchScreenState.value = LaunchScreenUiState(
             activeSession = activeSessionBanner,
-            savedHosts = profileStore.loadAll().map(LaunchScreenFormatter::toHostCard)
+            savedHosts = savedProfiles.map(LaunchScreenFormatter::toHostCard),
+            discoveredLanHosts = nearbyLan
         )
     }
 

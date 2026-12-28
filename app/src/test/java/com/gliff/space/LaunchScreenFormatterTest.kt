@@ -1,6 +1,7 @@
 package com.gliff.space
 
 import com.gliff.space.core.ConnectionState
+import com.gliff.space.core.DeskLayoutPreset
 import com.gliff.space.core.HostProfile
 import com.gliff.space.core.ResolutionMode
 import com.gliff.space.core.TransportType
@@ -61,6 +62,10 @@ class LaunchScreenFormatterTest {
             resolutionMode = ResolutionMode.FIT_WINDOW
         )
         assertEquals("Fit Spatial Window", LaunchScreenFormatter.displaySummary(fitProfile))
+        assertEquals(
+            "Fit Spatial Window · Triple Desk",
+            LaunchScreenFormatter.displaySummary(fitProfile.copy(deskLayout = DeskLayoutPreset.TRIPLE))
+        )
 
         assertEquals("Connecting…", LaunchScreenFormatter.statusBadge(ConnectionState.CONNECTING, ""))
         assertEquals("Reconnecting", LaunchScreenFormatter.statusBadge(ConnectionState.ERROR, "Reconnecting (1/5) in 2s…"))

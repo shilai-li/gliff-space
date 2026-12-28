@@ -14,14 +14,32 @@ enum class ConnectionState {
 
 data class StreamGeometry(
     val codecMime: String = "video/avc",
+    val chromaMode: String = "single420",
     val streamWidth: Int = 1920,
     val streamHeight: Int = 1080,
     val viewWidth: Int = 1920,
     val viewHeight: Int = 1080,
     val scaleMilli: Int = 1000,
     val fpsCap: Int = 60,
-    val extradata: ByteArray = ByteArray(0)
+    val extradata: ByteArray = ByteArray(0),
+    val auxExtradata: ByteArray = ByteArray(0)
 ) {
+    val isDual420: Boolean
+        get() = chromaMode == "dual420"
+
+    val chromaDisplayLabel: String
+        get() = when (chromaMode) {
+            "dual420", "native444" -> "4:4:4"
+            else -> "4:2:0"
+        }
+
+    val codecDisplayLabel: String
+        get() = when (codecMime) {
+            "video/av01" -> "AV1"
+            "video/hevc" -> "HEVC"
+            else -> "H.264"
+        }
+
     val logicalWidth: Double
         get() = streamWidth.toDouble() / (scaleMilli.coerceAtLeast(100) / 1000.0)
 
@@ -34,11 +52,20 @@ interface SessionTabListener {
     fun onTabStatsChanged(tab: SessionTab) {}
     fun onTabHostKeyFingerprint(tab: SessionTab, fingerprint: String)
     fun onTabStreamConfig(tab: SessionTab, geometry: StreamGeometry)
-    fun onTabVideoFrame(tab: SessionTab, frameId: Long, ptsUs: Long, keyframe: Boolean, data: ByteBuffer): Boolean
+    fun onTabVideoFrame(
+        tab: SessionTab,
+        frameId: Long,
+        ptsUs: Long,
+        keyframe: Boolean,
+        data: ByteBuffer,
+        auxData: ByteBuffer?
+    ): Boolean
     fun onTabCursorChanged(tab: SessionTab)
     fun onTabCursorMoved(tab: SessionTab, x: Double, y: Double, visible: Boolean)
     fun onTabClipboardText(tab: SessionTab, text: String)
+    fun onTabClipboardImage(tab: SessionTab, mime: String, data: ByteArray) {}
     fun onTabAudioPcm(tab: SessionTab, pcm: ByteBuffer, length: Int)
+    fun onTabActionFeedback(tab: SessionTab, message: String) {}
 }
 
 /**
@@ -85,6 +112,10 @@ class SessionTab(
         private set
 
     @Volatile
+    var rttMs: Float = 0f
+        private set
+
+    @Volatile
     var cursorBitmap: Bitmap? = null
         private set
 
@@ -98,6 +129,10 @@ class SessionTab(
 
     @Volatile
     var audioEnabled: Boolean = false
+        private set
+
+    @Volatile
+    var micEnabled: Boolean = false
         private set
 
     @Volatile
@@ -123,7 +158,8 @@ class SessionTab(
         initHeight: Int,
         initScale: Float,
         monitorSide: String = "",
-        anchorOutput: String = ""
+        anchorOutput: String = "",
+        prefer444: Boolean = false
     ) {
         disconnect(userInitiated = false)
         userInitiatedDisconnect = false
@@ -155,23 +191,27 @@ class SessionTab(
 
             override fun onStreamConfig(
                 codecMime: String,
+                chromaMode: String,
                 width: Int,
                 height: Int,
                 viewWidth: Int,
                 viewHeight: Int,
                 scaleMilli: Int,
                 fpsCap: Int,
-                extradata: ByteArray
+                extradata: ByteArray,
+                auxExtradata: ByteArray
             ) {
                 val geom = StreamGeometry(
                     codecMime = codecMime,
+                    chromaMode = chromaMode,
                     streamWidth = width,
                     streamHeight = height,
                     viewWidth = viewWidth,
                     viewHeight = viewHeight,
                     scaleMilli = scaleMilli,
                     fpsCap = fpsCap,
-                    extradata = extradata
+                    extradata = extradata,
+                    auxExtradata = auxExtradata
                 )
                 geometry = geom
                 listener.onTabStreamConfig(this@SessionTab, geom)
@@ -181,9 +221,10 @@ class SessionTab(
                 frameId: Long,
                 ptsUs: Long,
                 keyframe: Boolean,
-                data: ByteBuffer
+                data: ByteBuffer,
+                auxData: ByteBuffer?
             ): Boolean {
-                return listener.onTabVideoFrame(this@SessionTab, frameId, ptsUs, keyframe, data)
+                return listener.onTabVideoFrame(this@SessionTab, frameId, ptsUs, keyframe, data, auxData)
             }
 
             override fun onCursorShape(
@@ -208,16 +249,25 @@ class SessionTab(
                 listener.onTabClipboardText(this@SessionTab, text)
             }
 
+            override fun onClipboardImage(mime: String, data: ByteArray) {
+                listener.onTabClipboardImage(this@SessionTab, mime, data)
+            }
+
             override fun onAudioPcm(pcm: ByteBuffer, length: Int) {
                 if (audioEnabled) {
                     listener.onTabAudioPcm(this@SessionTab, pcm, length)
                 }
             }
 
-            override fun onStats(fps: Float, mbit: Float) {
+            override fun onStats(fps: Float, mbit: Float, rttMs: Float) {
                 this@SessionTab.fps = fps
                 this@SessionTab.mbit = mbit
+                this@SessionTab.rttMs = rttMs
                 listener.onTabStatsChanged(this@SessionTab)
+            }
+
+            override fun onActionFeedback(message: String) {
+                listener.onTabActionFeedback(this@SessionTab, message)
             }
 
             override fun onError(code: Int, message: String, fatal: Boolean) {
@@ -235,6 +285,8 @@ class SessionTab(
                 }
                 fps = 0f
                 mbit = 0f
+                rttMs = 0f
+                micEnabled = false
                 listener.onTabStateChanged(this@SessionTab)
             }
         }
@@ -247,6 +299,7 @@ class SessionTab(
                 initScale = initScale,
                 maxWidth = 3840,
                 maxHeight = 2160,
+                prefer444 = prefer444,
                 callback = callback
             )
             TransportType.SSH -> NativeBridge.nativeStartSshSession(
@@ -265,6 +318,7 @@ class SessionTab(
                 maxHeight = 2160,
                 monitorSide = monitorSide,
                 anchorOutput = anchorOutput,
+                prefer444 = prefer444,
                 callback = callback
             )
         }
@@ -327,6 +381,13 @@ class SessionTab(
         if (h != 0L) NativeBridge.nativeSendClipboardText(h, text)
     }
 
+    fun sendClipboardImage(mime: String, data: ByteArray) {
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L && data.isNotEmpty()) {
+            NativeBridge.nativeSendClipboardImage(h, mime, data)
+        }
+    }
+
     fun setVideoActive(active: Boolean) {
         synchronized(handleLock) {
             if (videoActive == active) return
@@ -344,9 +405,27 @@ class SessionTab(
         if (h != 0L) NativeBridge.nativeSetAudioEnabled(h, enabled)
     }
 
+    fun setMicEnabled(enabled: Boolean) {
+        micEnabled = enabled
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L) NativeBridge.nativeSetMicEnabled(h, enabled)
+    }
+
+    fun sendMicPcm(pcm: ByteArray, length: Int) {
+        if (!micEnabled || length <= 0) return
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L) NativeBridge.nativeSendMicPcm(h, pcm, length)
+    }
+
+    fun runHyprAction(action: String) {
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L) NativeBridge.nativeRunHyprAction(h, action)
+    }
+
     fun disconnect(userInitiated: Boolean = true) {
         userInitiatedDisconnect = userInitiated
         audioEnabled = false
+        micEnabled = false
         val old = synchronized(handleLock) {
             val h = nativeHandle
             nativeHandle = 0L
@@ -363,15 +442,18 @@ class SessionTab(
 
     fun statsSummary(): String {
         if (state != ConnectionState.CONNECTED) return ""
-        val codecTag = when (geometry.codecMime) {
-            "video/av01" -> "AV1"
-            "video/hevc" -> "HEVC"
-            else -> "H264"
+        val codecTag = geometry.codecDisplayLabel
+        val chromaTag = geometry.chromaDisplayLabel
+        val pipe = if (serverPipeline.isNotEmpty()) {
+            "${serverPipeline.uppercase()}→$codecTag $chromaTag"
+        } else {
+            "$codecTag $chromaTag"
         }
-        val pipe = if (serverPipeline.isNotEmpty()) "${serverPipeline.uppercase()}→$codecTag" else codecTag
-        return "${geometry.streamWidth}×${geometry.streamHeight} · %2.0f fps · %4.1f Mbps · %s".format(
+        val rttPart = if (rttMs > 0.05f) " · %.0f ms".format(rttMs) else ""
+        return "${geometry.streamWidth}×${geometry.streamHeight} · %2.0f fps · %4.1f Mbps%s · %s".format(
             fps,
             mbit,
+            rttPart,
             pipe
         )
     }
