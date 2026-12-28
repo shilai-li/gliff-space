@@ -32,7 +32,7 @@ class LaunchScreenFormatterTest {
         )
         assertEquals("shilai@100.64.0.10:2222", LaunchScreenFormatter.compactEndpoint(customPortHeadless))
         assertEquals("Headless", LaunchScreenFormatter.modeLabel(customPortHeadless))
-        assertEquals("3840×1600 · 2× Ultrawide", LaunchScreenFormatter.displaySummary(customPortHeadless))
+        assertEquals("3072×1920 · 2×", LaunchScreenFormatter.displaySummary(customPortHeadless))
 
         val card = LaunchScreenFormatter.toHostCard(customPortHeadless)
         assertTrue(card.isHeadless)

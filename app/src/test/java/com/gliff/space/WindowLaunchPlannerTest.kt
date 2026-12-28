@@ -101,7 +101,7 @@ class WindowLaunchPlannerTest {
                 profileId = "p-1",
                 tcpEndpoint = null,
                 forceHeadless = true,
-                resolutionSpec = "3840x1600@2.0"
+                resolutionSpec = "3072x1920@2.0"
             ),
             headlessPlan
         )
@@ -144,7 +144,7 @@ class WindowLaunchPlannerTest {
                 profileId = null,
                 tcpEndpoint = "127.0.0.1:9000",
                 forceHeadless = false,
-                resolutionSpec = "3840x1600@2.0"
+                resolutionSpec = "3072x1920@2.0"
             ),
             tcpHeadlessPlan
         )
@@ -215,7 +215,7 @@ class WindowLaunchPlannerTest {
 
         val headlessProfile = mirrorProfile.copy(remoteCommand = "gliff-server --stdio --headless")
         assertEquals(
-            Triple(3840, 1600, 2.0f),
+            Triple(3072, 1920, 2.0f),
             WindowLaunchPlanner.resolveInitialConnectGeometry(
                 profile = headlessProfile,
                 ephemeralOverrides = false,

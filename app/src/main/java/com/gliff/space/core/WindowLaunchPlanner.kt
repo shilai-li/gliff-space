@@ -4,8 +4,8 @@ package com.gliff.space.core
  * Pure launch planning for initial connects and "New Window" (`btnNewWindow`):
  * - Mirror sessions (`--output auto`) stay at the host's native monitor resolution, and "New Window"
  *   from a mirror session launches an independent `--headless` window at that same laptop resolution.
- * - Headless sessions (`--headless`) default to 4K ultrawide (`3840x1600 @ 2.0x`), both on initial
- *   connect and when spawning "New Window".
+ * - Headless sessions (`--headless`) default to `3072x1920 @ 2.0x` (1536x960 dp 16:10), both on
+ *   initial connect and when spawning "New Window".
  */
 data class NewWindowLaunchPlan(
     val profileId: String? = null,
@@ -19,6 +19,11 @@ object WindowLaunchPlanner {
     const val ULTRAWIDE_4K_HEIGHT = 1600
     const val ULTRAWIDE_4K_SCALE = 2.0f
     const val ULTRAWIDE_4K_SPEC = "3840x1600@2.0"
+
+    const val DEFAULT_HEADLESS_WIDTH = 3072
+    const val DEFAULT_HEADLESS_HEIGHT = 1920
+    const val DEFAULT_HEADLESS_SCALE = 2.0f
+    const val DEFAULT_HEADLESS_SPEC = "3072x1920@2.0"
 
     fun isHeadlessSession(
         profile: HostProfile,
@@ -53,7 +58,7 @@ object WindowLaunchPlanner {
         val sourceHeadless = isHeadlessSession(profile, isConnected, connectedHeadless)
         val forceHeadless = profile.transportType == TransportType.SSH
         val resolutionSpec = if (sourceHeadless) {
-            ULTRAWIDE_4K_SPEC
+            DEFAULT_HEADLESS_SPEC
         } else if (isConnected && sourceGeometry != null &&
             sourceGeometry.viewWidth >= 64 && sourceGeometry.viewHeight >= 64
         ) {
@@ -120,7 +125,7 @@ object WindowLaunchPlanner {
         ResolutionMode.MATCH_COMPUTER -> {
             if (profile.transportType == TransportType.SSH) {
                 if (!ephemeralOverrides && RemoteCommandUtils.isHeadless(profile.remoteCommand)) {
-                    Triple(ULTRAWIDE_4K_WIDTH, ULTRAWIDE_4K_HEIGHT, ULTRAWIDE_4K_SCALE)
+                    Triple(DEFAULT_HEADLESS_WIDTH, DEFAULT_HEADLESS_HEIGHT, DEFAULT_HEADLESS_SCALE)
                 } else {
                     // 0x0 tells gliff_space_core to auto-probe the host's primary Hyprland monitor over SSH
                     Triple(0, 0, profile.fixedScale)

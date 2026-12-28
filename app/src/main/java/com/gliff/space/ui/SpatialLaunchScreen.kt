@@ -110,7 +110,7 @@ object LaunchScreenFormatter {
                 if (profile.transportType == TransportType.SSH &&
                     RemoteCommandUtils.isHeadless(profile.remoteCommand)
                 ) {
-                    "3840×1600 · 2× Ultrawide"
+                    "3072×1920 · 2×"
                 } else {
                     "Match Computer Display"
                 }

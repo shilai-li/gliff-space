@@ -1269,8 +1269,8 @@ private fun HostEditorSheetContent(
                                     }
                                 )
                                 DisplayModeOption(
-                                    title = "Headless 4K",
-                                    subtitle = "3840×1600 @ 2×",
+                                    title = "Headless",
+                                    subtitle = "3072×1920 @ 2×",
                                     selected = isHeadless,
                                     modifier = Modifier.weight(1f),
                                     onClick = {

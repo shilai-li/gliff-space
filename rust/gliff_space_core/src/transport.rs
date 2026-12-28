@@ -47,11 +47,12 @@ pub enum TransportConfig {
     },
 }
 
-/// Side where a headless wing monitor should be aligned relative to its Hyprland anchor monitor.
+/// Side where a headless monitor should be aligned relative to its Hyprland anchor monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MonitorSide {
     Left,
     Right,
+    Above,
 }
 
 impl MonitorSide {
@@ -59,6 +60,7 @@ impl MonitorSide {
         match raw.trim().to_ascii_uppercase().as_str() {
             "LEFT" => Some(Self::Left),
             "RIGHT" => Some(Self::Right),
+            "ABOVE" => Some(Self::Above),
             _ => None,
         }
     }
@@ -345,6 +347,86 @@ impl SshAudioSpawner {
         }
     }
 
+    /// Turn off the remote laptop's internal screen (`eDP-*`/`LVDS-*`/`DSI-*`) via Hyprland DPMS
+    /// while a headless session is active and the lid is closed, automatically restoring DPMS on
+    /// when the SSH channel closes (gracefully or on disconnect).
+    pub async fn suppress_internal_display_when_lid_closed(&self) -> Option<SoftwareCursorGuard> {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let monitors_text = run_hyprctl_over_ssh(&self.session, "hyprctl monitors").await?;
+        let internal = parse_hyprctl_monitors_full(&monitors_text)
+            .into_iter()
+            .find(|m| !m.headless && is_internal_monitor(&m.name))?;
+        let out_name = internal.name;
+        if out_name.is_empty()
+            || !out_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        {
+            return None;
+        }
+
+        let cmd = format!(
+            "sh -c '\
+            LID_CLOSED=0; \
+            for f in /proc/acpi/button/lid/*/state; do \
+                if [ -r \"$f\" ] && grep -qi closed \"$f\" 2>/dev/null; then \
+                    LID_CLOSED=1; break; \
+                fi; \
+            done; \
+            if [ \"$LID_CLOSED\" != \"1\" ]; then exit 0; fi; \
+            if [ -z \"$HYPRLAND_INSTANCE_SIGNATURE\" ]; then \
+                d=\"${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}/hypr\"; \
+                for p in $(ls -1t \"$d\" 2>/dev/null); do \
+                    if [ -S \"$d/$p/.socket.sock\" ]; then \
+                        export HYPRLAND_INSTANCE_SIGNATURE=\"$p\"; break; \
+                    fi; \
+                done; \
+            fi; \
+            cleanup() {{ \
+                R=$(hyprctl eval \"hl.monitor({{ output = \\\"{out_name}\\\", disabled = false }})\" 2>/dev/null); \
+                case \"$R\" in ok*) ;; *) hyprctl dispatch dpms on \"{out_name}\" >/dev/null 2>&1 || true ;; esac; \
+            }}; \
+            trap cleanup EXIT INT TERM HUP; \
+            disable_internal() {{ \
+                R=$(hyprctl eval \"hl.monitor({{ output = \\\"{out_name}\\\", disabled = true }})\" 2>/dev/null); \
+                case \"$R\" in ok*) return 0 ;; *) hyprctl dispatch dpms off \"{out_name}\" >/dev/null 2>&1 ;; esac; \
+            }}; \
+            if disable_internal; then \
+                echo \"OK\"; cat >/dev/null; \
+            fi'"
+        );
+
+        let channel = tokio::time::timeout(Duration::from_secs(2), self.session.channel_open_session())
+            .await
+            .ok()?
+            .ok()?;
+        tokio::time::timeout(Duration::from_secs(2), channel.exec(true, cmd))
+            .await
+            .ok()?
+            .ok()?;
+
+        let (rd, wr) = tokio::io::split(channel.into_stream());
+        let mut line = String::new();
+        let mut reader = BufReader::new(rd);
+        let read_ok = tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .is_some();
+        if read_ok && line.trim() == "OK" {
+            tracing::info!(
+                output = %out_name,
+                "turned off internal screen DPMS because laptop lid is closed (auto-restores on disconnect)"
+            );
+            Some(SoftwareCursorGuard {
+                stream: Box::new(wr),
+            })
+        } else {
+            None
+        }
+    }
+
     /// Open a new SSH exec channel that creates a pure virtual PipeWire/PulseAudio microphone
     /// (`Gliff Space Mic`) via `module-pipe-source`.
     ///
@@ -434,7 +516,10 @@ while True:
                 {
                     bail!("unexpected display name");
                 }
-                format!("hyprctl dispatch dpms toggle {target}")
+                format!(
+                    "R=$(hyprctl eval \"hl.dispatch(hl.dsp.dpms(\\\"toggle {target}\\\"))\" 2>/dev/null); \
+                     case \"$R\" in ok*) ;; *) hyprctl dispatch dpms toggle \"{target}\" >/dev/null 2>&1 || true ;; esac"
+                )
             }
             HyprAction::LockScreen => {
                 "hyprctl dispatch exec 'sh -c \"if command -v omarchy-lock-screen >/dev/null 2>&1; then exec omarchy-lock-screen; elif command -v hyprlock >/dev/null 2>&1; then exec hyprlock; else exec loginctl lock-session; fi\"'".to_string()
@@ -847,22 +932,70 @@ async fn connect_ssh(
         bail!("SSH authentication failed for {username}@{host}:{port}");
     }
 
-    // Probe the remote host's primary Hyprland physical monitor mode ONLY when the caller
-    // asked to match the host's native resolution (0x0), skipping an extra SSH exec round-trip
-    // for explicit Headless 4K / Custom / Fit Window connects.
-    let host_monitor = if probe_monitor {
-        let probed = probe_remote_hyprland_monitor(&session).await;
+    let raw_cmd = if remote_command.trim().is_empty() {
+        "gliff-server --stdio --output auto"
+    } else {
+        remote_command.trim()
+    };
+    let uses_output_auto = command_uses_output_auto(raw_cmd);
+    let uses_headless = command_uses_headless(raw_cmd);
+
+    // Probe the remote host's physical Hyprland monitors when the caller asked to match native
+    // resolution (0x0 headless), mirror `--output auto`, or start `--headless` (so we can
+    // automatically switch to Mirror mode on an attached external monitor, avoiding Quickshell
+    // crashes caused by adding/moving a headless output alongside an external display).
+    let (host_monitor, cmd_owned) = if probe_monitor || uses_output_auto || uses_headless {
+        let monitors_text = run_hyprctl_over_ssh(&session, "hyprctl monitors").await;
+        let monitors = monitors_text
+            .as_deref()
+            .map(parse_hyprctl_monitors_full)
+            .unwrap_or_default();
+        let preferred = select_preferred_monitor(&monitors);
+        let external = preferred.filter(|m| !m.headless && !is_internal_monitor(&m.name));
+        let probed = preferred.map(|m| HostMonitorMode {
+            width: m.width,
+            height: m.height,
+            scale: m.scale,
+        });
         if let Some(m) = probed {
             tracing::info!(
                 width = m.width,
                 height = m.height,
                 scale = m.scale,
-                "detected remote Hyprland primary monitor"
+                "detected remote Hyprland preferred monitor"
             );
         }
-        probed
+        let rewritten = if uses_headless {
+            if let Some(ext) = external {
+                tracing::info!(
+                    output = %ext.name,
+                    width = ext.width,
+                    height = ext.height,
+                    "external monitor connected; switching --headless to mirror mode on external screen"
+                );
+                rewrite_headless_to_output_command(raw_cmd, &ext.name)
+            } else {
+                raw_cmd.to_string()
+            }
+        } else if uses_output_auto {
+            if let Some(chosen) = preferred {
+                tracing::info!(
+                    output = %chosen.name,
+                    width = chosen.width,
+                    height = chosen.height,
+                    external = !is_internal_monitor(&chosen.name),
+                    "pinning mirror --output auto to preferred screen"
+                );
+                rewrite_output_auto_command(raw_cmd, &chosen.name)
+            } else {
+                raw_cmd.to_string()
+            }
+        } else {
+            raw_cmd.to_string()
+        };
+        (probed, rewritten)
     } else {
-        None
+        (None, raw_cmd.to_string())
     };
 
     let channel = session
@@ -870,15 +1003,10 @@ async fn connect_ssh(
         .await
         .context("failed to open SSH session channel")?;
 
-    let cmd = if remote_command.trim().is_empty() {
-        "gliff-server --stdio --output auto"
-    } else {
-        remote_command.trim()
-    };
     channel
-        .exec(true, cmd)
+        .exec(true, cmd_owned.as_str())
         .await
-        .with_context(|| format!("failed to exec `{cmd}` on {host}"))?;
+        .with_context(|| format!("failed to exec `{cmd_owned}` on {host}"))?;
 
     let (read_half, write_half) = channel.split();
     let fingerprint = observed_fingerprint.lock().ok().and_then(|g| g.clone());
@@ -926,6 +1054,100 @@ async fn run_hyprctl_over_ssh(
     Some(out)
 }
 
+fn is_internal_monitor(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("edp-")
+        || lower.starts_with("lvds-")
+        || lower.starts_with("dsi-")
+        || lower == "edp"
+        || lower == "lvds"
+        || lower == "dsi"
+}
+
+fn select_preferred_monitor(monitors: &[HyprMonitorInfo]) -> Option<&HyprMonitorInfo> {
+    // Prefer an attached external monitor first (focused external, then any external);
+    // otherwise fall back to the internal panel (focused, then any non-headless).
+    monitors
+        .iter()
+        .find(|m| !m.headless && !is_internal_monitor(&m.name) && m.focused)
+        .or_else(|| {
+            monitors
+                .iter()
+                .find(|m| !m.headless && !is_internal_monitor(&m.name))
+        })
+        .or_else(|| monitors.iter().find(|m| !m.headless && m.focused))
+        .or_else(|| monitors.iter().find(|m| !m.headless))
+}
+
+fn command_uses_output_auto(cmd: &str) -> bool {
+    let mut tokens = cmd.split_whitespace();
+    while let Some(tok) = tokens.next() {
+        if tok == "--output" {
+            if tokens.next() == Some("auto") {
+                return true;
+            }
+        } else if tok == "--output=auto" {
+            return true;
+        }
+    }
+    false
+}
+
+fn command_uses_headless(cmd: &str) -> bool {
+    cmd.split_whitespace().any(|tok| tok == "--headless")
+}
+
+fn rewrite_headless_to_output_command(cmd: &str, output_name: &str) -> String {
+    if output_name.is_empty()
+        || !output_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        return cmd.to_string();
+    }
+    let tokens: Vec<&str> = cmd.split_whitespace().collect();
+    let mut out = Vec::with_capacity(tokens.len() + 1);
+    let mut replaced = false;
+    for tok in tokens {
+        if tok == "--headless" && !replaced {
+            out.push("--output".to_string());
+            out.push(output_name.to_string());
+            replaced = true;
+        } else {
+            out.push(tok.to_string());
+        }
+    }
+    out.join(" ")
+}
+
+fn rewrite_output_auto_command(cmd: &str, output_name: &str) -> String {
+    if output_name.is_empty()
+        || !output_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        return cmd.to_string();
+    }
+    let tokens: Vec<&str> = cmd.split_whitespace().collect();
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i] == "--output" && tokens.get(i + 1) == Some(&"auto") {
+            out.push("--output".to_string());
+            out.push(output_name.to_string());
+            i += 2;
+        } else if tokens[i] == "--output=auto" {
+            out.push(format!("--output={output_name}"));
+            i += 1;
+        } else {
+            out.push(tokens[i].to_string());
+            i += 1;
+        }
+    }
+    out.join(" ")
+}
+
+#[allow(dead_code)]
 async fn probe_remote_hyprland_monitor(
     session: &Handle<SshClientHandler>,
 ) -> Option<HostMonitorMode> {
@@ -1021,9 +1243,9 @@ pub fn parse_hyprctl_monitors_full(text: &str) -> Vec<HyprMonitorInfo> {
     result
 }
 
-/// Compute exact Hyprland `(x, y)` logical coordinates so `target_output` sits flush to the left
-/// or right of `anchor_output` (falling back to the primary physical monitor) with aligned
-/// vertical centers.
+/// Compute exact Hyprland `(x, y)` logical coordinates so `target_output` sits flush to the left,
+/// right, or centered directly above `anchor_output` (defaulting to the preferred external monitor,
+/// or internal panel when no external screen is attached).
 pub fn compute_aligned_monitor_pos(
     monitors: &[HyprMonitorInfo],
     anchor_output: Option<&str>,
@@ -1033,20 +1255,16 @@ pub fn compute_aligned_monitor_pos(
     wing_height: u32,
     wing_scale: f32,
 ) -> Option<(i32, i32)> {
+    let candidates: Vec<HyprMonitorInfo> = monitors
+        .iter()
+        .filter(|m| m.name != target_output)
+        .cloned()
+        .collect();
     let anchor = anchor_output
         .filter(|name| !name.is_empty() && *name != target_output)
-        .and_then(|name| monitors.iter().find(|m| m.name == name))
-        .or_else(|| {
-            monitors
-                .iter()
-                .find(|m| !m.headless && m.name != target_output && m.focused)
-        })
-        .or_else(|| {
-            monitors
-                .iter()
-                .find(|m| !m.headless && m.name != target_output)
-        })
-        .or_else(|| monitors.iter().find(|m| m.name != target_output))?;
+        .and_then(|name| candidates.iter().find(|m| m.name == name))
+        .or_else(|| select_preferred_monitor(&candidates))
+        .or_else(|| candidates.first())?;
 
     let anchor_scale = anchor.scale.clamp(0.5, 4.0);
     let anchor_lw = (anchor.width as f32 / anchor_scale).round() as i32;
@@ -1056,22 +1274,20 @@ pub fn compute_aligned_monitor_pos(
     let wing_lw = (wing_width as f32 / eff_wing_scale).round() as i32;
     let wing_lh = (wing_height as f32 / eff_wing_scale).round() as i32;
 
-    let target_x = match side {
-        MonitorSide::Left => anchor.x - wing_lw,
-        MonitorSide::Right => anchor.x + anchor_lw,
+    let (target_x, target_y) = match side {
+        MonitorSide::Left => (anchor.x - wing_lw, anchor.y + (anchor_lh - wing_lh) / 2),
+        MonitorSide::Right => (anchor.x + anchor_lw, anchor.y + (anchor_lh - wing_lh) / 2),
+        MonitorSide::Above => (anchor.x + (anchor_lw - wing_lw) / 2, anchor.y - wing_lh),
     };
-    let target_y = anchor.y + (anchor_lh - wing_lh) / 2;
     Some((target_x, target_y))
 }
 
-/// Parse plain `hyprctl monitors` output and return the first non-headless monitor's
-/// `(width, height, scale)`, respecting focused monitor if present.
+/// Parse plain `hyprctl monitors` output and return the preferred monitor's
+/// `(width, height, scale)`, prioritizing external monitors over the internal screen when both
+/// are connected.
 pub fn parse_hyprctl_monitors(text: &str) -> Option<HostMonitorMode> {
     let monitors = parse_hyprctl_monitors_full(text);
-    let chosen = monitors
-        .iter()
-        .find(|m| !m.headless && m.focused)
-        .or_else(|| monitors.iter().find(|m| !m.headless))?;
+    let chosen = select_preferred_monitor(&monitors)?;
     Some(HostMonitorMode {
         width: chosen.width,
         height: chosen.height,
@@ -1182,7 +1398,110 @@ Monitor gliff-1 (ID 1):
             ),
             Some((1728, 800))
         );
+        // Same-size 3072x1920 @ 2x (1536x960 logical) centered directly above eDP-1 (192, 720)
+        assert_eq!(
+            compute_aligned_monitor_pos(
+                &monitors,
+                Some("eDP-1"),
+                "gliff-1",
+                MonitorSide::Above,
+                3072,
+                1920,
+                2.0,
+            ),
+            Some((192, -240))
+        );
+        // 3072x1920 @ 2x (1536x960) centered directly above HDMI-A-1 3840x2160 @ 2x (1920x1080 at 4992,0)
+        // even when eDP-1 is focused.
+        let with_hdmi = parse_hyprctl_monitors_full(
+            "\
+Monitor eDP-1 (ID 0):
+\t3072x1920@165.00101 at 192x720
+\tscale: 2
+\ttransform: 0
+\tfocused: yes
+\t\tbackend: drm
+
+Monitor HDMI-A-1 (ID 1):
+\t3840x2160@60.00000 at 4992x0
+\tscale: 2
+\ttransform: 0
+\tfocused: no
+\t\tbackend: drm
+",
+        );
+        assert_eq!(
+            compute_aligned_monitor_pos(
+                &with_hdmi,
+                None,
+                "gliff-1",
+                MonitorSide::Above,
+                3072,
+                1920,
+                2.0,
+            ),
+            Some((5184, -960))
+        );
         assert_eq!(format_hypr_scale(2.0), "2");
         assert_eq!(format_hypr_scale(1.5), "1.5");
+    }
+
+    #[test]
+    fn prefers_external_screen_over_internal_monitor() {
+        let sample = "\
+Monitor eDP-1 (ID 0):
+\t3072x1920@165.00101 at 1920x0
+\tscale: 2
+\ttransform: 0
+\tfocused: yes
+\t\tbackend: drm
+
+Monitor DP-1 (ID 1):
+\t3840x2160@60.00000 at 0x0
+\tscale: 2
+\ttransform: 0
+\tfocused: no
+\t\tbackend: drm
+";
+        assert_eq!(
+            parse_hyprctl_monitors(sample),
+            Some(HostMonitorMode {
+                width: 3840,
+                height: 2160,
+                scale: 2.0,
+            })
+        );
+    }
+
+    #[test]
+    fn rewrites_output_auto_to_preferred_screen() {
+        assert!(command_uses_output_auto("gliff-server --stdio --output auto"));
+        assert!(command_uses_output_auto("gliff-server --stdio --output=auto"));
+        assert!(!command_uses_output_auto("gliff-server --stdio --headless"));
+        assert!(!command_uses_output_auto("gliff-server --stdio --output DP-1"));
+
+        assert_eq!(
+            rewrite_output_auto_command("gliff-server --stdio --output auto", "DP-1"),
+            "gliff-server --stdio --output DP-1"
+        );
+        assert_eq!(
+            rewrite_output_auto_command("gliff-server --stdio --output=auto", "eDP-1"),
+            "gliff-server --stdio --output=eDP-1"
+        );
+        assert_eq!(
+            rewrite_output_auto_command("gliff-server --stdio --headless", "DP-1"),
+            "gliff-server --stdio --headless"
+        );
+
+        assert!(command_uses_headless("gliff-server --stdio --headless"));
+        assert!(!command_uses_headless("gliff-server --stdio --output auto"));
+        assert_eq!(
+            rewrite_headless_to_output_command("gliff-server --stdio --headless", "HDMI-A-1"),
+            "gliff-server --stdio --output HDMI-A-1"
+        );
+        assert_eq!(
+            rewrite_headless_to_output_command("gliff-server --stdio --output auto", "HDMI-A-1"),
+            "gliff-server --stdio --output auto"
+        );
     }
 }

@@ -17,8 +17,8 @@ use tokio::sync::mpsc::{unbounded_channel, Sender, UnboundedReceiver, UnboundedS
 
 use crate::clipboard::{ClipboardPayload, TextClipboardEngine};
 use crate::transport::{
-    self, HyprAction, MonitorPlacement, SshAudioSpawner, TransportConfig, TransportReader,
-    TransportWriter,
+    self, HyprAction, MonitorPlacement, MonitorSide, SshAudioSpawner, TransportConfig,
+    TransportReader, TransportWriter,
 };
 
 const MAX_DECODE_SIDE: u32 = 4096;
@@ -251,8 +251,9 @@ pub async fn run_session_with_audio(
     }
 
     let mut cfg = cfg;
-    if cfg.initial_width == 0 && cfg.initial_height == 0 {
-        if let Some(host_mode) = connected.host_monitor {
+    let native_monitor = connected.host_monitor;
+    if probe_monitor && cfg.initial_width == 0 && cfg.initial_height == 0 {
+        if let Some(host_mode) = native_monitor {
             cfg.initial_width = host_mode.width;
             cfg.initial_height = host_mode.height;
             cfg.initial_scale = host_mode.scale;
@@ -261,7 +262,7 @@ pub async fn run_session_with_audio(
 
     let proto_res = match connected.reader {
         TransportReader::Ssh(mut read_half) => {
-            run_protocol_with_audio(
+            run_protocol_with_audio_and_native(
                 read_half.make_reader(),
                 connected.writer,
                 cfg,
@@ -272,11 +273,12 @@ pub async fn run_session_with_audio(
                 &event_tx,
                 connected.audio_spawner,
                 audio_tx,
+                native_monitor,
             )
             .await
         }
         TransportReader::Stream(rd) => {
-            run_protocol_with_audio(
+            run_protocol_with_audio_and_native(
                 rd,
                 connected.writer,
                 cfg,
@@ -287,6 +289,7 @@ pub async fn run_session_with_audio(
                 &event_tx,
                 connected.audio_spawner,
                 audio_tx,
+                native_monitor,
             )
             .await
         }
@@ -502,8 +505,68 @@ async fn run_writer_loop(
     Ok(())
 }
 
+/// When `gliff-server` downscales a stream and echoes `view == stream` (which happens on
+/// initial `StreamConfig` before a ladder reconfig), recover the real physical monitor size so
+/// the client UI accurately shows e.g. `3072×1728 (80%)` instead of hiding the downscale.
+fn effective_view_dims(
+    stream_w: u32,
+    stream_h: u32,
+    view_w: u32,
+    view_h: u32,
+    native_monitor: Option<transport::HostMonitorMode>,
+    headless: bool,
+) -> (u32, u32) {
+    if view_w > stream_w || view_h > stream_h {
+        return (view_w, view_h);
+    }
+    if !headless {
+        if let Some(m) = native_monitor {
+            if m.width > stream_w && m.height > stream_h && stream_h > 0 && m.height > 0 {
+                let s_aspect = stream_w as f64 / stream_h as f64;
+                let m_aspect = m.width as f64 / m.height as f64;
+                if (s_aspect - m_aspect).abs() / m_aspect < 0.02 {
+                    return (m.width, m.height);
+                }
+            }
+        }
+    }
+    (view_w, view_h)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_protocol_with_audio<R>(
+    rd: R,
+    writer: TransportWriter,
+    cfg: SessionConfig,
+    cmd_rx: UnboundedReceiver<SessionCommand>,
+    fast_ack_rx: Option<UnboundedReceiver<(u64, u64)>>,
+    fast_ack_tx: Option<UnboundedSender<(u64, u64)>>,
+    pending_video: Option<Arc<AtomicUsize>>,
+    event_tx: &UnboundedSender<SessionEvent>,
+    audio_spawner: Option<SshAudioSpawner>,
+    audio_tx: Option<Sender<Bytes>>,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin + Send,
+{
+    run_protocol_with_audio_and_native(
+        rd,
+        writer,
+        cfg,
+        cmd_rx,
+        fast_ack_rx,
+        fast_ack_tx,
+        pending_video,
+        event_tx,
+        audio_spawner,
+        audio_tx,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_protocol_with_audio_and_native<R>(
     rd: R,
     mut writer: TransportWriter,
     cfg: SessionConfig,
@@ -514,6 +577,7 @@ async fn run_protocol_with_audio<R>(
     event_tx: &UnboundedSender<SessionEvent>,
     audio_spawner: Option<SshAudioSpawner>,
     audio_tx: Option<Sender<Bytes>>,
+    native_monitor: Option<transport::HostMonitorMode>,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin + Send,
@@ -605,13 +669,15 @@ where
                     headless,
                     server_pipeline: pipeline_label,
                 });
+                let (eff_view_w, eff_view_h) =
+                    effective_view_dims(width, height, view_width, view_height, native_monitor, headless);
                 let _ = event_tx.send(SessionEvent::StreamConfig {
                     codec,
                     chroma,
                     width,
                     height,
-                    view_width,
-                    view_height,
+                    view_width: eff_view_w,
+                    view_height: eff_view_h,
                     scale_milli,
                     fps_cap,
                     extradata,
@@ -621,15 +687,15 @@ where
                     ?codec,
                     width,
                     height,
-                    view_width,
-                    view_height,
+                    view_width = eff_view_w,
+                    view_height = eff_view_h,
                     scale_milli,
                     fps_cap,
                     ?chroma,
                     headless,
                     "gliff session connected"
                 );
-                break (view_width, view_height, scale_milli, fps_cap);
+                break (eff_view_w, eff_view_h, scale_milli, fps_cap);
             }
             ServerMsg::Error { code, message, .. } => {
                 return Err(server_error(code, message));
@@ -662,9 +728,11 @@ where
             Bytes::new(),
         ));
     } else if headless {
-        if let (Some(placement), Some(spawner)) =
-            (cfg.monitor_placement.clone(), audio_spawner.clone())
-        {
+        if let Some(spawner) = audio_spawner.clone() {
+            let placement = cfg.monitor_placement.clone().unwrap_or(MonitorPlacement {
+                side: MonitorSide::Above,
+                anchor_output: None,
+            });
             let out_name = output_name.clone();
             tokio::spawn(async move {
                 spawner
@@ -700,8 +768,8 @@ where
     let mut next_ping_id: u64 = 1;
     let mut inflight_ping: Option<(u64, Instant)> = None;
     let mut last_rtt_ms: f32 = 0.0;
-    // Enable Hyprland software-composited cursor concurrently for Mirror mode so video frames
-    // begin rendering immediately without blocking time-to-first-frame on an extra SSH round-trip.
+    // Enable Hyprland software-composited cursor concurrently for Mirror mode, or turn off the
+    // internal laptop screen DPMS when the lid is closed during a Headless session.
     let mut software_cursor_guard: Option<transport::SoftwareCursorGuard> = None;
     let mut pending_cursor_guard_rx: Option<
         tokio::sync::oneshot::Receiver<Option<transport::SoftwareCursorGuard>>,
@@ -712,6 +780,24 @@ where
                 let guard = spawner.enable_software_cursor_for_mirror().await;
                 if let Err(Some(g)) = tx.send(guard) {
                     // Session already ended before the guard arrived; restore Hyprland immediately.
+                    g.close().await;
+                }
+            });
+            rx
+        })
+    } else {
+        None
+    };
+    let mut internal_dpms_guard: Option<transport::SoftwareCursorGuard> = None;
+    let mut pending_dpms_guard_rx: Option<
+        tokio::sync::oneshot::Receiver<Option<transport::SoftwareCursorGuard>>,
+    > = if headless {
+        audio_spawner.clone().map(|spawner| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let guard = spawner.suppress_internal_display_when_lid_closed().await;
+                if let Err(Some(g)) = tx.send(guard) {
+                    // Session already ended before the guard arrived; restore DPMS immediately.
                     g.close().await;
                 }
             });
@@ -741,6 +827,14 @@ where
                     });
                 }
                 pending_cursor_guard_rx = None;
+            }
+        }
+        if let Some(ref mut rx) = pending_dpms_guard_rx {
+            if let Ok(maybe_guard) = rx.try_recv() {
+                if let Some(guard) = maybe_guard {
+                    internal_dpms_guard = Some(guard);
+                }
+                pending_dpms_guard_rx = None;
             }
         }
 
@@ -872,22 +966,33 @@ where
                             bail!("server switched to unsupported codec {codec:?}");
                         }
                         validate_dimensions(width, height)?;
+                        let (eff_view_w, eff_view_h) = effective_view_dims(
+                            width,
+                            height,
+                            view_width,
+                            view_height,
+                            native_monitor,
+                            headless,
+                        );
                         let _ = event_tx.send(SessionEvent::StreamConfig {
                             codec,
                             chroma,
                             width,
                             height,
-                            view_width,
-                            view_height,
+                            view_width: eff_view_w,
+                            view_height: eff_view_h,
                             scale_milli,
                             fps_cap,
                             extradata,
                             aux_extradata: aux_extradata.unwrap_or_default(),
                         });
                         if headless {
-                            if let (Some(placement), Some(spawner)) =
-                                (cfg.monitor_placement.clone(), audio_spawner.clone())
-                            {
+                            if let Some(spawner) = audio_spawner.clone() {
+                                let placement =
+                                    cfg.monitor_placement.clone().unwrap_or(MonitorPlacement {
+                                        side: MonitorSide::Above,
+                                        anchor_output: None,
+                                    });
                                 let out_name = output_name.clone();
                                 tokio::spawn(async move {
                                     spawner
@@ -1064,6 +1169,13 @@ where
     if let Some(guard) = software_cursor_guard.take() {
         guard.close().await;
     } else if let Some(mut rx) = pending_cursor_guard_rx.take() {
+        if let Ok(Some(guard)) = rx.try_recv() {
+            guard.close().await;
+        }
+    }
+    if let Some(guard) = internal_dpms_guard.take() {
+        guard.close().await;
+    } else if let Some(mut rx) = pending_dpms_guard_rx.take() {
         if let Ok(Some(guard)) = rx.try_recv() {
             guard.close().await;
         }
@@ -1911,5 +2023,33 @@ mod tests {
         );
         assert_eq!(HyprAction::parse("lock"), Some(HyprAction::LockScreen));
         assert_eq!(HyprAction::parse("rm -rf /"), None);
+    }
+
+    #[test]
+    fn effective_view_dims_recovers_native_size_when_server_echoes_downscaled_stream() {
+        let hdmi_4k = Some(transport::HostMonitorMode {
+            width: 3840,
+            height: 2160,
+            scale: 2.0,
+        });
+        assert_eq!(
+            effective_view_dims(3072, 1728, 3072, 1728, hdmi_4k, false),
+            (3840, 2160)
+        );
+        // Full resolution stays untouched
+        assert_eq!(
+            effective_view_dims(3840, 2160, 3840, 2160, hdmi_4k, false),
+            (3840, 2160)
+        );
+        // Explicit server view_width > stream_width wins
+        assert_eq!(
+            effective_view_dims(3072, 1728, 3840, 2160, hdmi_4k, false),
+            (3840, 2160)
+        );
+        // Headless virtual output is not overridden by physical monitor size
+        assert_eq!(
+            effective_view_dims(3072, 1920, 3072, 1920, hdmi_4k, true),
+            (3072, 1920)
+        );
     }
 }

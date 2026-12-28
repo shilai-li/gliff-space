@@ -59,6 +59,25 @@ class PowerFeaturesTest {
         assertFalse(singleH264.isDual420)
         assertEquals("4:2:0", singleH264.chromaDisplayLabel)
         assertEquals("H.264", singleH264.codecDisplayLabel)
+        assertEquals("1920×1080", singleH264.streamResolutionLabel)
+
+        val downscaled4k = StreamGeometry(
+            streamWidth = 3072,
+            streamHeight = 1728,
+            viewWidth = 3840,
+            viewHeight = 2160
+        )
+        assertEquals("3072×1728 (80%)", downscaled4k.streamResolutionLabel)
+        assertEquals(
+            "3072×1728 (80%) · 60 fps · 12.3 Mbps · GPU→H.264 4:2:0",
+            com.gliff.space.core.SessionTab.formatStatsSummary(
+                resolutionLabel = downscaled4k.streamResolutionLabel,
+                fps = 60f,
+                mbit = 12.3f,
+                rttPart = "",
+                pipe = "GPU→H.264 4:2:0"
+            )
+        )
     }
 
     @Test

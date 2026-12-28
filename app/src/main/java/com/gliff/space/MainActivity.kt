@@ -716,7 +716,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         val resText = if (tab.state == ConnectionState.CONNECTED) {
             val scale = geom.scaleMilli / 1000f
             val scaleStr = if (scale % 1f == 0f) "${scale.toInt()}×" else "%.1f×".format(scale)
-            "${geom.streamWidth}×${geom.streamHeight} @ $scaleStr"
+            "${geom.streamResolutionLabel} @ $scaleStr"
         } else {
             "—"
         }

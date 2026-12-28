@@ -40,6 +40,26 @@ data class StreamGeometry(
             else -> "H.264"
         }
 
+    /**
+     * Human-readable resolution label showing the encoded stream size and, when `gliff-server`
+     * rate-ladder downscales the stream below the virtual desktop size, the scale percentage
+     * (e.g. `3072×1728 (80%)`).
+     */
+    val streamResolutionLabel: String
+        get() {
+            val base = "${streamWidth}×${streamHeight}"
+            if (viewWidth > 0 && viewHeight > 0 && (streamWidth < viewWidth || streamHeight < viewHeight)) {
+                val pct = kotlin.math.round(
+                    minOf(
+                        streamWidth.toDouble() / viewWidth.toDouble(),
+                        streamHeight.toDouble() / viewHeight.toDouble()
+                    ) * 100.0
+                ).toInt().coerceIn(1, 99)
+                return "$base ($pct%)"
+            }
+            return base
+        }
+
     val logicalWidth: Double
         get() = streamWidth.toDouble() / (scaleMilli.coerceAtLeast(100) / 1000.0)
 
@@ -508,7 +528,18 @@ class SessionTab(
             "$codecTag $chromaTag"
         }
         val rttPart = if (rttMs > 0.05f) " · %.0f ms".format(rttMs) else ""
-        return "${geometry.streamWidth}×${geometry.streamHeight} · %2.0f fps · %4.1f Mbps%s · %s".format(
+        return formatStatsSummary(geometry.streamResolutionLabel, fps, mbit, rttPart, pipe)
+    }
+
+    internal companion object {
+        fun formatStatsSummary(
+            resolutionLabel: String,
+            fps: Float,
+            mbit: Float,
+            rttPart: String,
+            pipe: String
+        ): String = "%s · %2.0f fps · %4.1f Mbps%s · %s".format(
+            resolutionLabel,
             fps,
             mbit,
             rttPart,
