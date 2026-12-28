@@ -3,8 +3,8 @@
     <string name="app_name">Gliff Space</string>
     <string name="add_host">+ Host</string>
     <string name="new_window">New Window</string>
-    <string name="capture_mouse">Capture</string>
-    <string name="release_mouse">Release (Shift+Esc)</string>
+    <string name="capture_mouse">Lock Mouse</string>
+    <string name="release_mouse">Unlock Mouse (Shift+Esc)</string>
     <string name="reconnect">Reconnect</string>
     <string name="edit_host">Edit</string>
     <string name="delete_host">Delete</string>

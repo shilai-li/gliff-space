@@ -57,9 +57,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gliff.space.core.DeskLayoutPreset
 import com.gliff.space.core.HostProfile
+import com.gliff.space.core.RemoteClipboardFileOffer
 import com.gliff.space.core.RemoteCommandUtils
 import com.gliff.space.core.ResolutionMode
 import com.gliff.space.core.TransportType
+import com.gliff.space.core.WakeOnLan
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.foundation.geometry.DpOffset3D
 import com.pico.spatial.ui.foundation.geometry.NormalizedPoint3D
@@ -81,6 +83,7 @@ enum class ActiveBottomPanel {
     NONE,
     RESOLUTION,
     OMARCHY,
+    QUICK_PAIR,
     EDIT_HOST,
     ADD_HOST
 }
@@ -212,7 +215,15 @@ data class OmarchySheetUiState(
     val isSsh: Boolean = true,
     val isHeadless: Boolean = true,
     val leftWingOpen: Boolean = false,
-    val rightWingOpen: Boolean = false
+    val rightWingOpen: Boolean = false,
+    val remoteClipboardFiles: RemoteClipboardFileOffer? = null
+)
+
+data class QuickPairSheetState(
+    val sessionNonce: Int = 0,
+    val prefillEndpoint: String = "",
+    val busy: Boolean = false,
+    val errorMessage: String = ""
 )
 
 data class HostEditorSheetState(
@@ -258,11 +269,16 @@ fun SpatialBottomSheetAugment(
     activePanel: ActiveBottomPanel,
     resolutionState: ResolutionSheetUiState,
     omarchyState: OmarchySheetUiState,
+    quickPairState: QuickPairSheetState = QuickPairSheetState(),
     editorState: HostEditorSheetState,
     onSelectResolution: (ResolutionPreset) -> Unit,
     onRunHyprAction: (String) -> Unit,
     onToggle444: (Boolean) -> Unit,
     onApplyDeskLayout: (DeskLayoutPreset) -> Unit,
+    onSendClipboardFile: () -> Unit = {},
+    onFetchRemoteClipboardFile: (serial: Int, index: Int, fileName: String) -> Unit = { _, _, _ -> },
+    onPairWithLanPin: (endpoint: String, pin: String) -> Unit = { _, _ -> },
+    onPairWithCode: (code: String) -> Unit = {},
     onRequestImportKey: () -> Unit,
     onSaveHost: (profile: HostProfile, connectNow: Boolean) -> Unit,
     onDeleteHost: (HostProfile) -> Unit,
@@ -270,7 +286,8 @@ fun SpatialBottomSheetAugment(
 ) {
     if (activePanel == ActiveBottomPanel.NONE) return
     val needsKeyboardFocus = activePanel == ActiveBottomPanel.EDIT_HOST ||
-        activePanel == ActiveBottomPanel.ADD_HOST
+        activePanel == ActiveBottomPanel.ADD_HOST ||
+        activePanel == ActiveBottomPanel.QUICK_PAIR
 
     Augment(
         anchor = NormalizedPoint3D.Front,
@@ -298,6 +315,14 @@ fun SpatialBottomSheetAugment(
                         onRunHyprAction = onRunHyprAction,
                         onToggle444 = onToggle444,
                         onApplyDeskLayout = onApplyDeskLayout,
+                        onSendClipboardFile = onSendClipboardFile,
+                        onFetchRemoteClipboardFile = onFetchRemoteClipboardFile,
+                        onClose = onDismiss
+                    )
+                    ActiveBottomPanel.QUICK_PAIR -> QuickPairSheetContent(
+                        state = quickPairState,
+                        onPairWithLanPin = onPairWithLanPin,
+                        onPairWithCode = onPairWithCode,
                         onClose = onDismiss
                     )
                     ActiveBottomPanel.EDIT_HOST,
@@ -317,11 +342,162 @@ fun SpatialBottomSheetAugment(
 }
 
 @Composable
+private fun QuickPairSheetContent(
+    state: QuickPairSheetState,
+    onPairWithLanPin: (endpoint: String, pin: String) -> Unit,
+    onPairWithCode: (code: String) -> Unit,
+    onClose: () -> Unit
+) {
+    var useLanPin by remember(state.sessionNonce) { mutableStateOf(true) }
+    var endpoint by remember(state.sessionNonce) { mutableStateOf(state.prefillEndpoint) }
+    var pin by remember(state.sessionNonce) { mutableStateOf("") }
+    var pairCode by remember(state.sessionNonce) { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .width(680.dp)
+            .padding(horizontal = 22.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                BasicText(
+                    text = "Quick Pair Omarchy Host",
+                    style = TextStyle(
+                        color = SheetInkPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                )
+                BasicText(
+                    text = "Run ./scripts/gliff-pair.sh on Omarchy to pair without typing keys",
+                    style = TextStyle(
+                        color = SheetInkSecondary,
+                        fontSize = 11.5.sp
+                    )
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CrystalSegmentSwitch(
+                    leftLabel = "LAN PIN",
+                    rightLabel = "Paste Code",
+                    leftSelected = useLanPin,
+                    onSelectLeft = { useLanPin = true },
+                    onSelectRight = { useLanPin = false }
+                )
+                SheetGhostButton(
+                    label = "×",
+                    active = false,
+                    soundEffect = SpatialSoundEffect.OpClose,
+                    onClick = onClose
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(SheetDivider)
+        )
+
+        if (useLanPin) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CrystalTextField(
+                    label = "PAIRING ENDPOINT (IP:PORT)",
+                    value = endpoint,
+                    placeholder = "192.168.10.42:54321",
+                    monospace = true,
+                    modifier = Modifier.weight(1.4f),
+                    onValueChange = { endpoint = it }
+                )
+                CrystalTextField(
+                    label = "6-DIGIT PIN",
+                    value = pin,
+                    placeholder = "123456",
+                    monospace = true,
+                    modifier = Modifier.weight(1f),
+                    onValueChange = { pin = it }
+                )
+            }
+        } else {
+            CrystalTextField(
+                label = "PAIRING CODE",
+                hint = "gliffpair://v1/… (works over Tailscale too)",
+                value = pairCode,
+                placeholder = "Paste gliffpair://v1/… token from terminal",
+                monospace = true,
+                singleLine = false,
+                minHeightDp = 76,
+                onValueChange = { pairCode = it }
+            )
+        }
+
+        if (state.errorMessage.isNotBlank()) {
+            BasicText(
+                text = state.errorMessage,
+                style = TextStyle(
+                    color = SheetDangerRed,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(SheetDivider)
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SheetGhostButton(
+                    label = "Cancel",
+                    active = false,
+                    soundEffect = SpatialSoundEffect.OpClose,
+                    onClick = onClose
+                )
+                SheetPrimaryButton(
+                    label = if (state.busy) "Pairing…" else "Pair & Connect",
+                    onClick = {
+                        if (!state.busy) {
+                            if (useLanPin) {
+                                onPairWithLanPin(endpoint, pin)
+                            } else {
+                                onPairWithCode(pairCode)
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun OmarchySheetContent(
     state: OmarchySheetUiState,
     onRunHyprAction: (String) -> Unit,
     onToggle444: (Boolean) -> Unit,
     onApplyDeskLayout: (DeskLayoutPreset) -> Unit,
+    onSendClipboardFile: () -> Unit,
+    onFetchRemoteClipboardFile: (serial: Int, index: Int, fileName: String) -> Unit,
     onClose: () -> Unit
 ) {
     Column(
@@ -500,7 +676,60 @@ private fun OmarchySheetContent(
                 }
             }
         }
+
+        // Two-way Chunked Clipboard File Transfer (up to 4 GiB via gliff-proto)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            BasicText(
+                text = "CLIPBOARD FILE TRANSFER (GLIFF-PROTO)",
+                style = TextStyle(
+                    color = SheetInkMuted,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp
+                )
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SheetGhostButton(
+                    label = "Send File → Omarchy (Ctrl+V)",
+                    active = true,
+                    onClick = onSendClipboardFile
+                )
+                val offer = state.remoteClipboardFiles
+                if (offer != null && offer.files.isNotEmpty()) {
+                    val first = offer.files.first()
+                    val sizeLabel = formatBytesCompact(first.sizeBytes)
+                    SheetGhostButton(
+                        label = "Save ${first.name} ($sizeLabel)",
+                        active = true,
+                        onClick = {
+                            onFetchRemoteClipboardFile(offer.serial, first.index, first.name)
+                        }
+                    )
+                } else {
+                    BasicText(
+                        text = "Copy any file on Omarchy (Ctrl+C) to save it here",
+                        style = TextStyle(
+                            color = SheetInkMuted,
+                            fontSize = 11.sp
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
+}
+
+private fun formatBytesCompact(bytes: Long): String = when {
+    bytes >= 1024L * 1024L * 1024L -> "%.1f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
+    bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "%.0f KB".format(bytes / 1024.0)
+    else -> "$bytes B"
 }
 
 @Composable
@@ -777,6 +1006,9 @@ private fun HostEditorSheetContent(
     var fingerprint by remember(editorState.sessionNonce) {
         mutableStateOf(existing?.hostKeyFingerprint.orEmpty())
     }
+    var macAddress by remember(editorState.sessionNonce) {
+        mutableStateOf(existing?.macAddress.orEmpty())
+    }
     var fingerprintCleared by remember(editorState.sessionNonce) { mutableStateOf(false) }
     var deleteArmed by remember(editorState.sessionNonce) { mutableStateOf(false) }
     var validationError by remember(editorState.sessionNonce) { mutableStateOf("") }
@@ -829,7 +1061,8 @@ private fun HostEditorSheetContent(
             fixedHeight = existing?.fixedHeight ?: HostProfile.DEFAULT_COMPUTER_HEIGHT,
             fixedScale = existing?.fixedScale ?: HostProfile.DEFAULT_COMPUTER_SCALE,
             prefer444 = existing?.prefer444 ?: true,
-            deskLayout = existing?.deskLayout ?: DeskLayoutPreset.SINGLE
+            deskLayout = existing?.deskLayout ?: DeskLayoutPreset.SINGLE,
+            macAddress = WakeOnLan.normalizeMac(macAddress) ?: macAddress.trim()
         )
     }
 
@@ -991,6 +1224,15 @@ private fun HostEditorSheetContent(
                                 username = it
                                 validationError = ""
                             }
+                        )
+
+                        CrystalTextField(
+                            label = "WAKE-ON-LAN MAC",
+                            hint = "Auto-detected on SSH connect",
+                            value = macAddress,
+                            placeholder = "AA:BB:CC:DD:EE:FF (optional)",
+                            monospace = true,
+                            onValueChange = { macAddress = it }
                         )
 
                         // Mirror vs Headless 4K toggle pills

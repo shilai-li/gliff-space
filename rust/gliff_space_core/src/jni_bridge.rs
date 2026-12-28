@@ -345,6 +345,18 @@ fn dispatch_event(
             }
             true
         }
+        SessionEvent::HostMacAddress(mac) => {
+            if let Ok(jmac) = env.new_string(mac) {
+                let _ = env.call_method(
+                    obj,
+                    "onHostMacAddress",
+                    "(Ljava/lang/String;)V",
+                    &[JValue::Object(&jmac)],
+                );
+                let _ = env.delete_local_ref(jmac);
+            }
+            true
+        }
         SessionEvent::Connected {
             output_name,
             headless,
@@ -581,6 +593,62 @@ fn dispatch_event(
                 );
                 let _ = env.delete_local_ref(jmime);
                 let _ = env.delete_local_ref(jdata);
+            }
+            true
+        }
+        SessionEvent::ClipboardFilesOffered {
+            serial,
+            names,
+            sizes,
+        } => {
+            if let Ok(str_cls) = env.find_class("java/lang/String") {
+                if let (Ok(jnames), Ok(jsizes)) = (
+                    env.new_object_array(names.len() as i32, &str_cls, JObject::null()),
+                    env.new_long_array(sizes.len() as i32),
+                ) {
+                    for (i, n) in names.iter().enumerate() {
+                        if let Ok(js) = env.new_string(n) {
+                            let _ = env.set_object_array_element(&jnames, i as i32, &js);
+                            let _ = env.delete_local_ref(js);
+                        }
+                    }
+                    let jlong_sizes: Vec<jlong> = sizes.iter().map(|&s| s as jlong).collect();
+                    let _ = env.set_long_array_region(&jsizes, 0, &jlong_sizes);
+                    let _ = env.call_method(
+                        obj,
+                        "onClipboardFilesOffered",
+                        "(I[Ljava/lang/String;[J)V",
+                        &[
+                            JValue::Int(serial as jint),
+                            JValue::Object(&jnames),
+                            JValue::Object(&jsizes),
+                        ],
+                    );
+                    let _ = env.delete_local_ref(jnames);
+                    let _ = env.delete_local_ref(jsizes);
+                }
+                let _ = env.delete_local_ref(str_cls);
+            }
+            true
+        }
+        SessionEvent::ClipboardFileSaved {
+            name,
+            dest_path,
+            size,
+        } => {
+            if let (Ok(jname), Ok(jpath)) = (env.new_string(name), env.new_string(dest_path)) {
+                let _ = env.call_method(
+                    obj,
+                    "onClipboardFileSaved",
+                    "(Ljava/lang/String;Ljava/lang/String;J)V",
+                    &[
+                        JValue::Object(&jname),
+                        JValue::Object(&jpath),
+                        JValue::Long(size as jlong),
+                    ],
+                );
+                let _ = env.delete_local_ref(jname);
+                let _ = env.delete_local_ref(jpath);
             }
             true
         }
@@ -913,6 +981,50 @@ pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeSendClipboar
             h.send(SessionCommand::ClipboardImage {
                 mime,
                 data: Bytes::from(bytes),
+            });
+        });
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeSendClipboardFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    name: JString,
+    local_path: JString,
+) {
+    let name = get_string(&mut env, name);
+    let local_path = get_string(&mut env, local_path);
+    if name.is_empty() || local_path.is_empty() {
+        return;
+    }
+    unsafe {
+        with_handle(handle, |h| {
+            h.send(SessionCommand::ClipboardFile { name, local_path });
+        });
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_gliff_space_core_NativeBridge_nativeFetchRemoteClipboardFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    serial: jint,
+    index: jint,
+    dest_path: JString,
+) {
+    let dest_path = get_string(&mut env, dest_path);
+    if dest_path.is_empty() || index < 0 {
+        return;
+    }
+    unsafe {
+        with_handle(handle, |h| {
+            h.send(SessionCommand::FetchRemoteClipboardFile {
+                serial: serial as u32,
+                index: index as u32,
+                dest_path,
             });
         });
     }

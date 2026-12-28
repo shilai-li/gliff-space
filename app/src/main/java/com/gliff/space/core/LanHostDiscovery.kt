@@ -15,9 +15,11 @@ import java.util.concurrent.Executors
 data class DiscoveredLanHost(
     val serviceName: String,
     val hostAddress: String,
-    val port: Int
+    val port: Int,
+    val isPairingServer: Boolean = false
 ) {
-    val key: String get() = "$hostAddress:$port"
+    val key: String get() = "${if (isPairingServer) "pair" else "ssh"}:$hostAddress:$port"
+    val sshKey: String get() = "$hostAddress:$port"
 }
 
 /**
@@ -37,7 +39,8 @@ class LanHostDiscovery(
     private val discovered = ConcurrentHashMap<String, DiscoveredLanHost>()
     private val serviceCallbacks = ConcurrentHashMap<String, NsdManager.ServiceInfoCallback>()
 
-    private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var sshDiscoveryListener: NsdManager.DiscoveryListener? = null
+    private var pairDiscoveryListener: NsdManager.DiscoveryListener? = null
     private var running = false
 
     @Synchronized
@@ -45,79 +48,91 @@ class LanHostDiscovery(
         if (running) return
         val mgr = nsdManager ?: return
         running = true
+        sshDiscoveryListener = startServiceType(mgr, SSH_SERVICE_TYPE, isPairing = false)
+        pairDiscoveryListener = startServiceType(mgr, PAIR_SERVICE_TYPE, isPairing = true)
+    }
+
+    private fun startServiceType(
+        mgr: NsdManager,
+        serviceType: String,
+        isPairing: Boolean
+    ): NsdManager.DiscoveryListener? {
+        val prefix = if (isPairing) "pair:" else "ssh:"
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) {
-                Log.d(TAG, "LAN SSH discovery started ($regType)")
+                Log.d(TAG, "LAN mDNS discovery started ($regType)")
             }
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 val name = serviceInfo.serviceName ?: return
-                if (serviceCallbacks.containsKey(name)) return
+                val mapKey = "$prefix$name"
+                if (serviceCallbacks.containsKey(mapKey)) return
                 val infoCb = object : NsdManager.ServiceInfoCallback {
                     override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                        serviceCallbacks.remove(name)
+                        serviceCallbacks.remove(mapKey)
                     }
 
                     override fun onServiceUpdated(resolved: NsdServiceInfo) {
                         val addr = pickBestAddress(resolved.hostAddresses) ?: return
-                        val port = resolved.port.takeIf { it in 1..65535 } ?: 22
+                        val defaultPort = if (isPairing) 0 else 22
+                        val port = resolved.port.takeIf { it in 1..65535 } ?: defaultPort
+                        if (port <= 0) return
                         val item = DiscoveredLanHost(
                             serviceName = resolved.serviceName.ifBlank { addr },
                             hostAddress = addr,
-                            port = port
+                            port = port,
+                            isPairingServer = isPairing
                         )
-                        discovered[name] = item
+                        discovered[mapKey] = item
                         emitSnapshot()
                     }
 
                     override fun onServiceLost() {
-                        discovered.remove(name)
+                        discovered.remove(mapKey)
                         emitSnapshot()
                     }
 
                     override fun onServiceInfoCallbackUnregistered() {
-                        serviceCallbacks.remove(name)
+                        serviceCallbacks.remove(mapKey)
                     }
                 }
-                serviceCallbacks[name] = infoCb
+                serviceCallbacks[mapKey] = infoCb
                 runCatching {
                     mgr.registerServiceInfoCallback(serviceInfo, callbackExecutor, infoCb)
                 }.onFailure {
-                    serviceCallbacks.remove(name)
+                    serviceCallbacks.remove(mapKey)
                 }
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 val name = serviceInfo.serviceName ?: return
-                serviceCallbacks.remove(name)?.let { cb ->
+                val mapKey = "$prefix$name"
+                serviceCallbacks.remove(mapKey)?.let { cb ->
                     runCatching { mgr.unregisterServiceInfoCallback(cb) }
                 }
-                if (discovered.remove(name) != null) {
+                if (discovered.remove(mapKey) != null) {
                     emitSnapshot()
                 }
             }
 
             override fun onDiscoveryStopped(serviceType: String) {
-                Log.d(TAG, "LAN SSH discovery stopped")
+                Log.d(TAG, "LAN mDNS discovery stopped ($serviceType)")
             }
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                Log.w(TAG, "LAN SSH discovery start failed: $errorCode")
-                stop()
+                Log.w(TAG, "LAN mDNS discovery start failed ($serviceType): $errorCode")
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                Log.w(TAG, "LAN SSH discovery stop failed: $errorCode")
+                Log.w(TAG, "LAN mDNS discovery stop failed ($serviceType): $errorCode")
             }
         }
-        discoveryListener = listener
-        runCatching {
-            mgr.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+        return runCatching {
+            mgr.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+            listener
         }.onFailure { err ->
-            Log.w(TAG, "Failed to start NsdManager discovery", err)
-            running = false
-            discoveryListener = null
-        }
+            Log.w(TAG, "Failed to start NsdManager discovery ($serviceType)", err)
+        }.getOrNull()
     }
 
     @Synchronized
@@ -125,10 +140,14 @@ class LanHostDiscovery(
         if (!running) return
         running = false
         val mgr = nsdManager
-        discoveryListener?.let { listener ->
+        sshDiscoveryListener?.let { listener ->
             runCatching { mgr?.stopServiceDiscovery(listener) }
         }
-        discoveryListener = null
+        pairDiscoveryListener?.let { listener ->
+            runCatching { mgr?.stopServiceDiscovery(listener) }
+        }
+        sshDiscoveryListener = null
+        pairDiscoveryListener = null
         serviceCallbacks.values.forEach { cb ->
             runCatching { mgr?.unregisterServiceInfoCallback(cb) }
         }
@@ -144,13 +163,18 @@ class LanHostDiscovery(
     private fun emitSnapshot() {
         val list = discovered.values
             .distinctBy { it.key }
-            .sortedWith(compareBy({ it.serviceName.lowercase() }, { it.hostAddress }))
+            .sortedWith(
+                compareByDescending<DiscoveredLanHost> { it.isPairingServer }
+                    .thenBy { it.serviceName.lowercase() }
+                    .thenBy { it.hostAddress }
+            )
         onHostsChanged(list)
     }
 
     companion object {
         private const val TAG = "LanHostDiscovery"
-        private const val SERVICE_TYPE = "_ssh._tcp."
+        private const val SSH_SERVICE_TYPE = "_ssh._tcp."
+        private const val PAIR_SERVICE_TYPE = "_gliffpair._tcp."
 
         internal fun pickBestAddress(addresses: List<InetAddress>): String? {
             val valid = addresses.filterNot { it.isLoopbackAddress || it.isLinkLocalAddress }

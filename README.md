@@ -22,15 +22,16 @@ An Android Spatial remote-desktop client for the official [`omacom/gliff`](https
 - **Two-Way PipeWire Audio (`Gliff Space Speaker` & `Gliff Space Mic`):**
   - **Desktop Speaker (`Gliff Space Speaker`):** Opens a parallel SSH channel creating a temporary PipeWire/PulseAudio virtual sink, routes desktop audio to it (silencing laptop speakers), and streams 48 kHz 16-bit stereo PCM on a dedicated `gliff-jni-audio` thread into Android's low-latency `AudioTrack` (deduplicated per host via `HostAudioCoordinator`).
   - **Headset Microphone (`Gliff Space Mic`):** Streams PICO Space Pro's microphone (48 kHz mono PCM with hardware AEC & noise suppression) into a pure virtual PipeWire input source (`media.class=Audio/Source/Virtual`, adding zero clutter to Output devices) for Linux voice calls and dictation, restoring defaults automatically on mute or disconnect.
-- **Omarchy Controls, Saved Multi-Wing Desk Presets & LAN Discovery:**
+- **Omarchy Controls, Saved Multi-Wing Desk Presets, Wake-on-LAN & Quick Pair:**
   - Floating **Omarchy** Cloud Crystal sheet provides live stream telemetry (`codec`, `4:4:4`/`4:2:0`, `FPS`, `Mbps`, `RTT`), one-pinch Hyprland workspace switching (`1`–`9`), quick actions (`Terminal`, `App Launcher`, `Toggle Laptop Display` DPMS, `Lock Screen`), and saved **Spatial Desk Layout Presets** (`Single Screen`, `Dual · Left Wing`, `Dual · Right Wing`, `Triple Desk`).
-  - Automatic LAN mDNS (`_ssh._tcp.`) discovery surfaces nearby Linux / Omarchy machines on the launch screen for one-pinch setup.
+  - **Wake-on-LAN (WoL):** Automatically learns your Omarchy host's active NIC MAC address on SSH connect and surfaces a **Wake** button on saved host cards to wake sleeping desktops directly from VR.
+  - **Quick Pair (`scripts/gliff-pair.sh`) & LAN Discovery:** Run `./scripts/gliff-pair.sh` on Omarchy to generate a dedicated Ed25519 key and pair in seconds via a one-shot 6-digit LAN PIN (auto-discovered via `_gliffpair._tcp.`) or a copy-pasteable `gliffpair://v1/...` code / terminal QR code. Automatic LAN mDNS (`_ssh._tcp.`) discovery also lists nearby Linux hosts on the launch screen.
 - **Full Keyboard, Mouse, Virtual IME & Super-Key Capture:**
-  - Maps Android `KeyEvent` → Linux evdev keycodes (`EvdevKeyMap`), absolute touch/ray/hover, relative captured mouse deltas (`requestPointerCapture()`), scroll wheels (`InputMapper`), and PICO virtual keyboard + modifier strip + voice IME.
-  - Optional Android `AccessibilityService` (`Gliff Space Super Key Capture`) forwards hardware `Super` / `Alt+Tab` shortcuts (`Super+Space`, `Super+Enter`, etc.) straight to Hyprland while Gliff Space is focused; press **`Shift + Esc`** to release pointer capture and held keys.
-- **Two-Way Text & Image Clipboard + Encrypted Host Profiles:**
-  - Implements `gliff-proto`'s `Offer` / `Request` / `Data` / `Ack` / `Abort` flow for both UTF-8 text and PNG screenshots/images (`image/png`) with echo suppression.
-  - Saved SSH profiles (including private keys, passwords, 4:4:4 preference, and desk layout) are encrypted at rest in `HostProfileStore` using Android Keystore AES-256-GCM (`GLIFFENC1:`), with exponential-backoff auto-reconnect (`ReconnectPolicy`).
+  - Maps Android `KeyEvent` → Linux evdev keycodes (`EvdevKeyMap`), absolute touch/ray/hover, relative captured mouse deltas (`Lock Mouse`, auto-hidden when no physical mouse is paired), scroll wheels (`InputMapper`), and PICO virtual keyboard + modifier strip + voice IME.
+  - Optional Android `AccessibilityService` (`Gliff Space Super Key Capture`) forwards hardware `Super` / `Alt+Tab` shortcuts (`Super+Space`, `Super+Enter`, etc.) straight to Hyprland while Gliff Space is focused; press **`Shift + Esc`** to unlock the mouse and release held keys.
+- **Two-Way Text, Image & File Clipboard (up to 4 GiB) + Encrypted Host Profiles:**
+  - Implements `gliff-proto`'s `Offer` / `Request` / `Data` / `Ack` / `Abort` flow for UTF-8 text, PNG screenshots/images (`image/png`), and chunked disk-streamed file transfers (send PICO files/recordings directly to Omarchy `Ctrl+V`, or save copied Omarchy files to `Downloads/GliffSpace/`).
+  - Saved SSH profiles (including private keys, passwords, WoL MAC, 4:4:4 preference, and desk layout) are encrypted at rest in `HostProfileStore` using Android Keystore AES-256-GCM (`GLIFFENC1:`), with exponential-backoff auto-reconnect (`ReconnectPolicy`).
 
 ## Architecture
 

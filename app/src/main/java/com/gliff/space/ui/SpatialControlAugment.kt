@@ -78,7 +78,8 @@ data class ControlBarUiState(
     val micLabel: String = "Mic",
     val micEnabled: Boolean = false,
     val showOmarchy: Boolean = false,
-    val captureLabel: String = "Capture",
+    val showCapture: Boolean = false,
+    val captureLabel: String = "Lock Mouse",
     val pointerCaptured: Boolean = false,
     val leftWingOpen: Boolean = false,
     val rightWingOpen: Boolean = false,
@@ -447,11 +448,13 @@ private fun ExpandedBar(
                     onClick = onOmarchyClick
                 )
             }
-            EyeHoverPill(
-                label = state.captureLabel,
-                active = state.pointerCaptured,
-                onClick = onCaptureClick
-            )
+            if (state.showCapture) {
+                EyeHoverPill(
+                    label = state.captureLabel,
+                    active = state.pointerCaptured,
+                    onClick = onCaptureClick
+                )
+            }
             BarDivider()
         }
 

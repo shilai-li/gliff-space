@@ -47,10 +47,22 @@ data class StreamGeometry(
         get() = streamHeight.toDouble() / (scaleMilli.coerceAtLeast(100) / 1000.0)
 }
 
+data class RemoteClipboardFileEntry(
+    val index: Int,
+    val name: String,
+    val sizeBytes: Long
+)
+
+data class RemoteClipboardFileOffer(
+    val serial: Int,
+    val files: List<RemoteClipboardFileEntry>
+)
+
 interface SessionTabListener {
     fun onTabStateChanged(tab: SessionTab)
     fun onTabStatsChanged(tab: SessionTab) {}
     fun onTabHostKeyFingerprint(tab: SessionTab, fingerprint: String)
+    fun onTabHostMacAddress(tab: SessionTab, macAddress: String) {}
     fun onTabStreamConfig(tab: SessionTab, geometry: StreamGeometry)
     fun onTabVideoFrame(
         tab: SessionTab,
@@ -64,6 +76,8 @@ interface SessionTabListener {
     fun onTabCursorMoved(tab: SessionTab, x: Double, y: Double, visible: Boolean)
     fun onTabClipboardText(tab: SessionTab, text: String)
     fun onTabClipboardImage(tab: SessionTab, mime: String, data: ByteArray) {}
+    fun onTabClipboardFilesOffered(tab: SessionTab, offer: RemoteClipboardFileOffer) {}
+    fun onTabClipboardFileSaved(tab: SessionTab, name: String, destPath: String, size: Long) {}
     fun onTabAudioPcm(tab: SessionTab, pcm: ByteBuffer, length: Int)
     fun onTabActionFeedback(tab: SessionTab, message: String) {}
 }
@@ -136,6 +150,10 @@ class SessionTab(
         private set
 
     @Volatile
+    var remoteClipboardFiles: RemoteClipboardFileOffer? = null
+        private set
+
+    @Volatile
     var lastErrorFatal: Boolean = false
         private set
 
@@ -178,6 +196,10 @@ class SessionTab(
 
             override fun onHostKeyFingerprint(fingerprint: String) {
                 listener.onTabHostKeyFingerprint(this@SessionTab, fingerprint)
+            }
+
+            override fun onHostMacAddress(macAddress: String) {
+                listener.onTabHostMacAddress(this@SessionTab, macAddress)
             }
 
             override fun onConnected(outputName: String, headless: Boolean, serverPipeline: String) {
@@ -250,7 +272,29 @@ class SessionTab(
             }
 
             override fun onClipboardImage(mime: String, data: ByteArray) {
+                remoteClipboardFiles = null
                 listener.onTabClipboardImage(this@SessionTab, mime, data)
+            }
+
+            override fun onClipboardFilesOffered(
+                serial: Int,
+                names: Array<String>,
+                sizes: LongArray
+            ) {
+                val entries = names.indices.map { idx ->
+                    RemoteClipboardFileEntry(
+                        index = idx,
+                        name = names[idx],
+                        sizeBytes = sizes.getOrElse(idx) { 0L }
+                    )
+                }
+                val offer = RemoteClipboardFileOffer(serial = serial, files = entries)
+                remoteClipboardFiles = offer
+                listener.onTabClipboardFilesOffered(this@SessionTab, offer)
+            }
+
+            override fun onClipboardFileSaved(name: String, destPath: String, size: Long) {
+                listener.onTabClipboardFileSaved(this@SessionTab, name, destPath, size)
             }
 
             override fun onAudioPcm(pcm: ByteBuffer, length: Int) {
@@ -385,6 +429,20 @@ class SessionTab(
         val h = synchronized(handleLock) { nativeHandle }
         if (h != 0L && data.isNotEmpty()) {
             NativeBridge.nativeSendClipboardImage(h, mime, data)
+        }
+    }
+
+    fun sendClipboardFile(name: String, localPath: String) {
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L && name.isNotBlank() && localPath.isNotBlank()) {
+            NativeBridge.nativeSendClipboardFile(h, name, localPath)
+        }
+    }
+
+    fun fetchRemoteClipboardFile(serial: Int, index: Int, destPath: String) {
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L && destPath.isNotBlank()) {
+            NativeBridge.nativeFetchRemoteClipboardFile(h, serial, index, destPath)
         }
     }
 

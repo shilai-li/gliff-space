@@ -1,18 +1,25 @@
 package com.gliff.space
 
+import android.view.InputDevice
 import com.gliff.space.audio.HostMicCoordinator
 import com.gliff.space.core.DeskLayoutPreset
 import com.gliff.space.core.LanHostDiscovery
+import com.gliff.space.core.QuickPairClient
 import com.gliff.space.core.StreamGeometry
+import com.gliff.space.core.WakeOnLan
 import com.gliff.space.core.WindowSide
 import com.gliff.space.input.ClipboardBridge
+import com.gliff.space.input.PhysicalMouseDetector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.net.InetAddress
+import java.util.Base64
+import java.util.zip.Deflater
 
 class PowerFeaturesTest {
 
@@ -87,5 +94,85 @@ class PowerFeaturesTest {
             LanHostDiscovery.pickBestAddress(listOf(loopback, linkLocalV6, globalV6))
         )
         assertNull(LanHostDiscovery.pickBestAddress(listOf(loopback, linkLocalV6)))
+    }
+
+    @Test
+    fun wakeOnLanNormalizesMacAndBuildsStandard102ByteMagicPacket() {
+        assertEquals("AA:BB:CC:DD:EE:FF", WakeOnLan.normalizeMac("aa-bb-cc-dd-ee-ff"))
+        assertEquals("01:23:45:67:89:AB", WakeOnLan.normalizeMac("0123456789ab"))
+        assertNull(WakeOnLan.normalizeMac("00:00:00:00:00:00"))
+        assertNull(WakeOnLan.normalizeMac("not-a-mac"))
+
+        val packet = WakeOnLan.buildMagicPacket("aa:bb:cc:dd:ee:ff")
+        assertEquals(102, packet.size)
+        for (i in 0 until 6) {
+            assertEquals(0xFF.toByte(), packet[i])
+        }
+        val expectedMac = byteArrayOf(0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0xDD.toByte(), 0xEE.toByte(), 0xFF.toByte())
+        for (rep in 0 until 16) {
+            for (b in 0 until 6) {
+                assertEquals(expectedMac[b], packet[6 + rep * 6 + b])
+            }
+        }
+        assertEquals("192.168.10.255", WakeOnLan.directedBroadcastForIpv4("192.168.10.42"))
+        assertNull(WakeOnLan.directedBroadcastForIpv4("omarchy.local"))
+    }
+
+    @Test
+    fun quickPairClientDecodesZlibCompressedPairingToken() {
+        val json = """{"name":"Omarchy","host":"192.168.10.50","port":22,"user":"shilai","mac":"aa:bb:cc:dd:ee:ff","key":"KEYDATA"}"""
+        val deflater = Deflater()
+        deflater.setInput(json.toByteArray(Charsets.UTF_8))
+        deflater.finish()
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(1024)
+        while (!deflater.finished()) {
+            val n = deflater.deflate(buf)
+            out.write(buf, 0, n)
+        }
+        deflater.end()
+        val token = QuickPairClient.SCHEME_PREFIX +
+            Base64.getUrlEncoder().withoutPadding().encodeToString(out.toByteArray())
+
+        val profile = QuickPairClient.parsePairingToken(token).getOrThrow()
+        assertEquals("Omarchy", profile.name)
+        assertEquals("192.168.10.50", profile.host)
+        assertEquals(22, profile.port)
+        assertEquals("shilai", profile.username)
+        assertEquals("AA:BB:CC:DD:EE:FF", profile.macAddress)
+        assertEquals("KEYDATA", profile.privateKeyPem)
+        assertTrue(profile.prefer444)
+    }
+
+    @Test
+    fun physicalMouseDetectorFiltersVirtualAndControllerDevices() {
+        assertTrue(
+            PhysicalMouseDetector.isPhysicalMouseDevice(
+                sources = InputDevice.SOURCE_MOUSE,
+                isVirtual = false,
+                name = "Logitech MX Master 3S"
+            )
+        )
+        assertFalse(
+            PhysicalMouseDetector.isPhysicalMouseDevice(
+                sources = InputDevice.SOURCE_MOUSE,
+                isVirtual = true,
+                name = "Virtual Mouse"
+            )
+        )
+        assertFalse(
+            PhysicalMouseDetector.isPhysicalMouseDevice(
+                sources = InputDevice.SOURCE_MOUSE,
+                isVirtual = false,
+                name = "PICO Controller Pointer"
+            )
+        )
+        assertFalse(
+            PhysicalMouseDetector.isPhysicalMouseDevice(
+                sources = InputDevice.SOURCE_KEYBOARD,
+                isVirtual = false,
+                name = "HHKB Hybrid"
+            )
+        )
     }
 }

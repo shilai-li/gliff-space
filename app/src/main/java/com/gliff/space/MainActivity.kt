@@ -1,13 +1,17 @@
 package com.gliff.space
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -30,13 +34,16 @@ import com.gliff.space.core.DiscoveredLanHost
 import com.gliff.space.core.HostProfile
 import com.gliff.space.core.HostProfileStore
 import com.gliff.space.core.LanHostDiscovery
+import com.gliff.space.core.QuickPairClient
 import com.gliff.space.core.ReconnectPolicy
+import com.gliff.space.core.RemoteClipboardFileOffer
 import com.gliff.space.core.ResolutionMode
 import com.gliff.space.core.SessionTab
 import com.gliff.space.core.SessionTabListener
 import com.gliff.space.core.SpatialWindowSlotPlanner
 import com.gliff.space.core.StreamGeometry
 import com.gliff.space.core.TransportType
+import com.gliff.space.core.WakeOnLan
 import com.gliff.space.core.WindowLaunchPlanner
 import com.gliff.space.core.WindowSide
 import com.gliff.space.databinding.ActivityMainBinding
@@ -45,6 +52,7 @@ import com.gliff.space.input.EvdevKeyMap
 import com.gliff.space.input.GliffKeyCaptureBridge
 import com.gliff.space.input.InputMapper
 import com.gliff.space.input.InputSink
+import com.gliff.space.input.PhysicalMouseDetector
 import com.gliff.space.ui.ActiveBottomPanel
 import com.gliff.space.ui.ActiveSessionBannerUi
 import com.gliff.space.ui.ControlBarUiState
@@ -52,6 +60,7 @@ import com.gliff.space.ui.HostEditorSheetState
 import com.gliff.space.ui.LaunchScreenFormatter
 import com.gliff.space.ui.LaunchScreenUiState
 import com.gliff.space.ui.OmarchySheetUiState
+import com.gliff.space.ui.QuickPairSheetState
 import com.gliff.space.ui.ResolutionPreset
 import com.gliff.space.ui.ResolutionSheetUiState
 import com.gliff.space.ui.SpatialBottomSheetAugment
@@ -65,6 +74,7 @@ import com.gliff.space.video.SpatialWindowSizing
 import com.pico.spatial.ui.platform.containers.openWindowContainer
 import com.pico.spatial.ui.platform.resize.SpatialContainerUtils
 import com.pico.spatial.ui.platform.stub.SpatialLaunchActivity
+import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -91,6 +101,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private lateinit var inputMapper: InputMapper
     private lateinit var clipboardBridge: ClipboardBridge
     private lateinit var lanHostDiscovery: LanHostDiscovery
+    private lateinit var mouseDetector: PhysicalMouseDetector
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
@@ -109,9 +120,11 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
     private val activeBottomPanel = mutableStateOf(ActiveBottomPanel.NONE)
     private val resolutionSheetState = mutableStateOf(ResolutionSheetUiState())
     private val omarchySheetState = mutableStateOf(OmarchySheetUiState())
+    private val quickPairSheetState = mutableStateOf(QuickPairSheetState())
     private val hostEditorSheetState = mutableStateOf(HostEditorSheetState())
     private var discoveredLanHosts: List<DiscoveredLanHost> = emptyList()
     private var editorSessionCounter = 0
+    private var quickPairSessionCounter = 0
     private var importedKeyCounter = 0
     @Volatile
     private var activeTab: SessionTab? = null
@@ -145,6 +158,15 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         } else if (!granted) {
             showHint(getString(R.string.mic_permission_hint))
         }
+    }
+
+    private val pickClipboardFileLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        val tab = activeTab ?: return@registerForActivityResult
+        if (tab.state != ConnectionState.CONNECTED) return@registerForActivityResult
+        stageAndOfferClipboardFile(tab, uri)
     }
 
     private val keyCaptureTarget = object : GliffKeyCaptureBridge.Target {
@@ -285,6 +307,11 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             }
         }
 
+        mouseDetector = PhysicalMouseDetector(this) {
+            mainHandler.post { refreshUi() }
+        }
+        mouseDetector.start()
+
         binding.desktopSurface.listener = this
         binding.desktopSurface.inputMapper = inputMapper
 
@@ -315,6 +342,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             SpatialLaunchScreen(
                 state = launchScreenState.value,
                 onAddHost = { openProfileEditor(null) },
+                onQuickPair = { openQuickPairSheet() },
                 onConnectHost = { profile ->
                     val current = activeTab
                     if (current != null &&
@@ -327,7 +355,14 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                     }
                 },
                 onEditHost = { profile -> openProfileEditor(profile) },
-                onPickLanHost = { lanHost -> openProfileEditor(null, prefillLan = lanHost) },
+                onWakeHost = { profile -> handleWakeHost(profile) },
+                onPickLanHost = { lanHost ->
+                    if (lanHost.isPairingServer) {
+                        openQuickPairSheet("${lanHost.hostAddress}:${lanHost.port}")
+                    } else {
+                        openProfileEditor(null, prefillLan = lanHost)
+                    }
+                },
                 onReconnectActive = {
                     activeTab?.let { connectTab(it, fromAutoReconnect = false) }
                 },
@@ -407,11 +442,24 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 activePanel = activeBottomPanel.value,
                 resolutionState = resolutionSheetState.value,
                 omarchyState = omarchySheetState.value,
+                quickPairState = quickPairSheetState.value,
                 editorState = hostEditorSheetState.value,
                 onSelectResolution = { preset -> applyResolutionPreset(preset) },
                 onRunHyprAction = { action -> handleHyprAction(action) },
                 onToggle444 = { enabled -> handleToggle444(enabled) },
                 onApplyDeskLayout = { preset -> applyDeskLayoutPreset(preset) },
+                onSendClipboardFile = {
+                    pickClipboardFileLauncher.launch(arrayOf("*/*"))
+                },
+                onFetchRemoteClipboardFile = { serial, index, fileName ->
+                    handleFetchRemoteClipboardFile(serial, index, fileName)
+                },
+                onPairWithLanPin = { endpoint, pin ->
+                    handleQuickPairLanPin(endpoint, pin)
+                },
+                onPairWithCode = { code ->
+                    handleQuickPairCode(code)
+                },
                 onRequestImportKey = {
                     pendingKeyCallback = { pem ->
                         hostEditorSheetState.value = hostEditorSheetState.value.copy(
@@ -541,7 +589,8 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
 
     private fun isEditorSheetOpen(): Boolean =
         activeBottomPanel.value == ActiveBottomPanel.EDIT_HOST ||
-            activeBottomPanel.value == ActiveBottomPanel.ADD_HOST
+            activeBottomPanel.value == ActiveBottomPanel.ADD_HOST ||
+            activeBottomPanel.value == ActiveBottomPanel.QUICK_PAIR
 
     private fun updateKeyCaptureRegistration() {
         val shouldCapture = activityResumed &&
@@ -571,6 +620,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         reconnectLabels.clear()
         everConnectedTabs.clear()
         deskLayoutLaunchedTabs.clear()
+        mouseDetector.stop()
         lanHostDiscovery.release()
         clipboardBridge.release()
         micRecorder.stop()
@@ -684,8 +734,165 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             isSsh = tab.profile.transportType == TransportType.SSH,
             isHeadless = tab.headless,
             leftWingOpen = SpatialWindowSlotPlanner.isOpen(WindowSide.LEFT),
-            rightWingOpen = SpatialWindowSlotPlanner.isOpen(WindowSide.RIGHT)
+            rightWingOpen = SpatialWindowSlotPlanner.isOpen(WindowSide.RIGHT),
+            remoteClipboardFiles = tab.remoteClipboardFiles
         )
+    }
+
+    private fun openQuickPairSheet(prefillEndpoint: String = "") {
+        barCollapsed = false
+        setSoftKeyboardVisible(false)
+        if (binding.desktopSurface.hasPointerCapture()) {
+            binding.desktopSurface.releasePointerCapture()
+        }
+        inputMapper.releaseAllHeldKeys()
+        inputMapper.releaseAllButtons()
+        quickPairSheetState.value = QuickPairSheetState(
+            sessionNonce = ++quickPairSessionCounter,
+            prefillEndpoint = prefillEndpoint,
+            busy = false,
+            errorMessage = ""
+        )
+        activeBottomPanel.value = ActiveBottomPanel.QUICK_PAIR
+        updateKeyCaptureRegistration()
+        refreshUi()
+    }
+
+    private fun handleQuickPairLanPin(endpoint: String, pin: String) {
+        quickPairSheetState.value = quickPairSheetState.value.copy(busy = true, errorMessage = "")
+        ioExecutor.execute {
+            val result = QuickPairClient.fetchFromLanServer(endpoint, pin)
+            mainHandler.post { completeQuickPair(result) }
+        }
+    }
+
+    private fun handleQuickPairCode(code: String) {
+        quickPairSheetState.value = quickPairSheetState.value.copy(busy = true, errorMessage = "")
+        ioExecutor.execute {
+            val result = QuickPairClient.parsePairingToken(code)
+            mainHandler.post { completeQuickPair(result) }
+        }
+    }
+
+    private fun completeQuickPair(result: Result<HostProfile>) {
+        result.onSuccess { paired ->
+            quickPairSheetState.value = quickPairSheetState.value.copy(busy = false, errorMessage = "")
+            val existing = profileStore.loadAll().find {
+                it.transportType == TransportType.SSH &&
+                    it.host.equals(paired.host, ignoreCase = true) &&
+                    it.username == paired.username
+            }
+            val merged = if (existing != null) {
+                existing.copy(
+                    name = paired.name.ifBlank { existing.name },
+                    port = paired.port,
+                    remoteCommand = paired.remoteCommand,
+                    privateKeyPem = paired.privateKeyPem.ifBlank { existing.privateKeyPem },
+                    macAddress = paired.macAddress.ifBlank { existing.macAddress }
+                )
+            } else {
+                paired
+            }
+            handleSaveHostProfile(merged, connectNow = true)
+            showHint("Paired with ${merged.displayLabel()}")
+        }.onFailure { err ->
+            quickPairSheetState.value = quickPairSheetState.value.copy(
+                busy = false,
+                errorMessage = err.message ?: "Pairing failed"
+            )
+        }
+    }
+
+    private fun handleWakeHost(profile: HostProfile) {
+        if (profile.macAddress.isBlank()) return
+        ioExecutor.execute {
+            val res = WakeOnLan.sendMagicPacket(profile.macAddress, profile.host)
+            mainHandler.post {
+                res.onSuccess { mac ->
+                    showHint("Wake-on-LAN sent to ${profile.displayLabel()} ($mac)")
+                }.onFailure { err ->
+                    showHint("Wake-on-LAN failed: ${err.message}")
+                }
+            }
+        }
+    }
+
+    private fun stageAndOfferClipboardFile(tab: SessionTab, uri: Uri) {
+        showHint("Preparing file for Omarchy clipboard…")
+        ioExecutor.execute {
+            val staged = runCatching {
+                val displayName = resolveDocumentDisplayName(uri) ?: "shared_file"
+                val outDir = File(cacheDir, "clipboard_out").apply { mkdirs() }
+                outDir.listFiles()?.forEach { old -> runCatching { old.delete() } }
+                val safeName = displayName.replace('/', '_').replace('\\', '_').ifBlank { "shared_file" }
+                val outFile = File(outDir, safeName)
+                contentResolver.openInputStream(uri)?.use { input ->
+                    outFile.outputStream().use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                    }
+                } ?: error("Cannot read selected file")
+                safeName to outFile
+            }
+            mainHandler.post {
+                staged.onSuccess { (safeName, outFile) ->
+                    if (tab.state == ConnectionState.CONNECTED) {
+                        tab.sendClipboardFile(safeName, outFile.absolutePath)
+                        showHint("Ready to paste in Omarchy (Ctrl+V): $safeName")
+                    }
+                }.onFailure { err ->
+                    showHint("Could not share file: ${err.message}")
+                }
+            }
+        }
+    }
+
+    private fun resolveDocumentDisplayName(uri: Uri): String? = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: uri.lastPathSegment?.substringAfterLast('/')
+    }.getOrNull()
+
+    private fun handleFetchRemoteClipboardFile(serial: Int, index: Int, fileName: String) {
+        val tab = activeTab ?: return
+        if (tab.state != ConnectionState.CONNECTED) return
+        val safeName = fileName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "omarchy_file" }
+        val stagingDir = File(cacheDir, "clipboard_in").apply { mkdirs() }
+        val destFile = File(stagingDir, safeName)
+        tab.fetchRemoteClipboardFile(serial, index, destFile.absolutePath)
+        showHint("Downloading $safeName from Omarchy…")
+    }
+
+    private fun exportSavedFileToDownloads(name: String, stagedPath: String) {
+        ioExecutor.execute {
+            val staged = File(stagedPath)
+            val savedLabel = runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/GliffSpace")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: error("MediaStore insert failed")
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    staged.inputStream().use { inp -> inp.copyTo(out, bufferSize = 64 * 1024) }
+                } ?: error("Cannot write to Downloads")
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+                runCatching { staged.delete() }
+                "Downloads/GliffSpace/$name"
+            }.getOrElse {
+                // Fallback to app-scoped Downloads directory
+                val fallbackDir = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir, "GliffSpace")
+                    .apply { mkdirs() }
+                val dest = File(fallbackDir, name)
+                runCatching { staged.copyTo(dest, overwrite = true); staged.delete() }
+                dest.absolutePath
+            }
+            mainHandler.post {
+                showHint("Saved $savedLabel")
+            }
+        }
     }
 
     private fun handleHyprAction(action: String) {
@@ -1282,6 +1489,21 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         }
     }
 
+    override fun onTabHostMacAddress(tab: SessionTab, macAddress: String) {
+        val norm = WakeOnLan.normalizeMac(macAddress) ?: return
+        if (tab.profile.macAddress != norm) {
+            val profileId = tab.profile.id
+            tab.profile = tab.profile.copy(macAddress = norm)
+            if (!ioExecutor.isShutdown) {
+                runCatching {
+                    ioExecutor.execute {
+                        profileStore.updateMacAddress(profileId, norm)
+                    }
+                }
+            }
+        }
+    }
+
     override fun onTabStreamConfig(tab: SessionTab, geometry: StreamGeometry) {
         if (tab === activeTab) {
             decoder.onStreamConfig(
@@ -1460,6 +1682,26 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         }
     }
 
+    override fun onTabClipboardFilesOffered(tab: SessionTab, offer: RemoteClipboardFileOffer) {
+        if (tab === activeTab) {
+            mainHandler.post {
+                if (activeBottomPanel.value == ActiveBottomPanel.OMARCHY) {
+                    syncOmarchySheetState()
+                }
+                val first = offer.files.firstOrNull()
+                if (first != null) {
+                    showHint("File copied on Omarchy: ${first.name} — open Omarchy to save")
+                }
+            }
+        }
+    }
+
+    override fun onTabClipboardFileSaved(tab: SessionTab, name: String, destPath: String, size: Long) {
+        if (tab === activeTab) {
+            exportSavedFileToDownloads(name, destPath)
+        }
+    }
+
     override fun onTabAudioPcm(tab: SessionTab, pcm: ByteBuffer, length: Int) {
         if (tab === activeTab && tab.audioEnabled) {
             audioPlayer.enqueue(pcm, length)
@@ -1590,6 +1832,7 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
             micLabel = micLabel,
             micEnabled = micEnabled,
             showOmarchy = isConnected,
+            showCapture = mouseDetector.hasPhysicalMouse || pointerCaptured,
             captureLabel = captureLabel,
             pointerCaptured = pointerCaptured,
             leftWingOpen = SpatialWindowSlotPlanner.isOpen(WindowSide.LEFT),
@@ -1609,7 +1852,9 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         binding.launchComposeView.visibility = View.VISIBLE
         val savedProfiles = profileStore.loadAll()
         val savedKeys = savedProfiles.map { "${it.host.lowercase()}:${it.port}" }.toSet()
-        val nearbyLan = discoveredLanHosts.filterNot { it.key.lowercase() in savedKeys }
+        val nearbyLan = discoveredLanHosts.filter { item ->
+            item.isPairingServer || item.sshKey.lowercase() !in savedKeys
+        }
         val activeSessionBanner = tab?.let {
             ActiveSessionBannerUi(
                 profile = it.profile,

@@ -8,6 +8,7 @@ import java.nio.ByteBuffer
 interface SessionCallback {
     fun onConnecting()
     fun onHostKeyFingerprint(fingerprint: String)
+    fun onHostMacAddress(macAddress: String) {}
     fun onConnected(outputName: String, headless: Boolean, serverPipeline: String)
     fun onStreamConfig(
         codecMime: String,
@@ -39,6 +40,8 @@ interface SessionCallback {
     fun onCursorPos(x: Double, y: Double, shapeId: Int, visible: Boolean)
     fun onClipboardText(text: String)
     fun onClipboardImage(mime: String, data: ByteArray)
+    fun onClipboardFilesOffered(serial: Int, names: Array<String>, sizes: LongArray) {}
+    fun onClipboardFileSaved(name: String, destPath: String, size: Long) {}
     fun onAudioPcm(pcm: ByteBuffer, length: Int)
     fun onStats(fps: Float, mbit: Float, rttMs: Float)
     fun onActionFeedback(message: String)
@@ -101,6 +104,13 @@ object NativeBridge {
     external fun nativeSendRequestKeyframe(handle: Long)
     external fun nativeSendClipboardText(handle: Long, text: String)
     external fun nativeSendClipboardImage(handle: Long, mime: String, data: ByteArray)
+    external fun nativeSendClipboardFile(handle: Long, name: String, localPath: String)
+    external fun nativeFetchRemoteClipboardFile(
+        handle: Long,
+        serial: Int,
+        index: Int,
+        destPath: String
+    )
     external fun nativeSetVideoActive(handle: Long, active: Boolean)
     external fun nativeSetAudioEnabled(handle: Long, enabled: Boolean)
     external fun nativeSetMicEnabled(handle: Long, enabled: Boolean)

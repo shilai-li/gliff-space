@@ -105,6 +105,7 @@ fn main() -> Result<()> {
         match ev {
             SessionEvent::Connecting => println!("[state] connecting..."),
             SessionEvent::HostKeyFingerprint(fp) => println!("[ssh] host key fingerprint: {fp}"),
+            SessionEvent::HostMacAddress(mac) => println!("[ssh] host MAC: {mac}"),
             SessionEvent::Connected {
                 output_name,
                 headless,
@@ -160,6 +161,12 @@ fn main() -> Result<()> {
             }
             SessionEvent::ClipboardImage { mime, data } => {
                 println!("[clipboard] remote image {mime} ({} bytes)", data.len());
+            }
+            SessionEvent::ClipboardFilesOffered { serial, names, .. } => {
+                println!("[clipboard] remote files offered (serial={serial}): {names:?}");
+            }
+            SessionEvent::ClipboardFileSaved { name, dest_path, size } => {
+                println!("[clipboard] saved {name} ({size} bytes) -> {dest_path}");
             }
             SessionEvent::AudioPcm(_) => {}
             SessionEvent::Stats { fps, mbit, rtt_ms } => {

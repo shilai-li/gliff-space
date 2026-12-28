@@ -93,7 +93,8 @@ data class HostProfile(
     val fixedHeight: Int = DEFAULT_COMPUTER_HEIGHT,
     val fixedScale: Float = DEFAULT_COMPUTER_SCALE,
     val prefer444: Boolean = true,
-    val deskLayout: DeskLayoutPreset = DeskLayoutPreset.SINGLE
+    val deskLayout: DeskLayoutPreset = DeskLayoutPreset.SINGLE,
+    val macAddress: String = ""
 ) {
     fun displayLabel(): String {
         if (name.isNotBlank()) return name
@@ -178,7 +179,8 @@ class HostProfileStore(context: Context) {
                                 HostProfile.DEFAULT_COMPUTER_SCALE.toDouble()
                             ).toFloat(),
                             prefer444 = o.optBoolean("prefer444", true),
-                            deskLayout = deskLayout
+                            deskLayout = deskLayout,
+                            macAddress = o.optString("macAddress", "")
                         )
                     )
                 }
@@ -225,6 +227,17 @@ class HostProfileStore(context: Context) {
         }
     }
 
+    @Synchronized
+    fun updateMacAddress(profileId: String, macAddress: String) {
+        val normalized = WakeOnLan.normalizeMac(macAddress) ?: return
+        val current = loadAll().toMutableList()
+        val idx = current.indexOfFirst { it.id == profileId }
+        if (idx >= 0 && current[idx].macAddress != normalized) {
+            current[idx] = current[idx].copy(macAddress = normalized)
+            persist(current)
+        }
+    }
+
     private fun persist(profiles: List<HostProfile>) {
         val arr = JSONArray()
         for (p in profiles) {
@@ -246,6 +259,7 @@ class HostProfileStore(context: Context) {
                 .put("fixedScale", p.fixedScale.toDouble())
                 .put("prefer444", p.prefer444)
                 .put("deskLayout", p.deskLayout.name)
+                .put("macAddress", p.macAddress)
             arr.put(o)
         }
         val plaintext = arr.toString(2)

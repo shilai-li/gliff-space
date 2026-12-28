@@ -184,8 +184,10 @@ private val LaunchStatusSlate = Color(0xFF475569)
 fun SpatialLaunchScreen(
     state: LaunchScreenUiState,
     onAddHost: () -> Unit,
+    onQuickPair: () -> Unit = {},
     onConnectHost: (HostProfile) -> Unit,
     onEditHost: (HostProfile) -> Unit,
+    onWakeHost: (HostProfile) -> Unit = {},
     onPickLanHost: (DiscoveredLanHost) -> Unit = {},
     onReconnectActive: () -> Unit,
     onEditActive: () -> Unit
@@ -238,12 +240,16 @@ fun SpatialLaunchScreen(
                     ) {
                         LaunchHeaderRow(
                             hasSavedHosts = state.savedHosts.isNotEmpty(),
+                            onQuickPair = onQuickPair,
                             onAddHost = onAddHost
                         )
 
                         state.activeSession?.let { banner ->
                             ActiveSessionBanner(
                                 banner = banner,
+                                onWake = if (banner.profile.macAddress.isNotBlank()) {
+                                    { onWakeHost(banner.profile) }
+                                } else null,
                                 onReconnect = onReconnectActive,
                                 onEdit = onEditActive
                             )
@@ -251,6 +257,7 @@ fun SpatialLaunchScreen(
 
                         if (state.savedHosts.isEmpty()) {
                             EmptyHostsHeroCard(
+                                onQuickPair = onQuickPair,
                                 onAddFirstHost = onAddHost
                             )
                         } else {
@@ -258,7 +265,8 @@ fun SpatialLaunchScreen(
                                 hosts = state.savedHosts,
                                 useTwoColumns = useTwoColumns,
                                 onConnectHost = onConnectHost,
-                                onEditHost = onEditHost
+                                onEditHost = onEditHost,
+                                onWakeHost = onWakeHost
                             )
                         }
 
@@ -278,6 +286,7 @@ fun SpatialLaunchScreen(
 @Composable
 private fun LaunchHeaderRow(
     hasSavedHosts: Boolean,
+    onQuickPair: () -> Unit,
     onAddHost: () -> Unit
 ) {
     Row(
@@ -335,12 +344,23 @@ private fun LaunchHeaderRow(
         }
 
         if (hasSavedHosts) {
-            LaunchGhostActionButton(
-                label = "+ Add Host",
-                accent = true,
-                enabled = true,
-                onClick = onAddHost
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LaunchGhostActionButton(
+                    label = "Quick Pair",
+                    accent = false,
+                    enabled = true,
+                    onClick = onQuickPair
+                )
+                LaunchGhostActionButton(
+                    label = "+ Add Host",
+                    accent = true,
+                    enabled = true,
+                    onClick = onAddHost
+                )
+            }
         }
     }
 }
@@ -348,6 +368,7 @@ private fun LaunchHeaderRow(
 @Composable
 private fun ActiveSessionBanner(
     banner: ActiveSessionBannerUi,
+    onWake: (() -> Unit)? = null,
     onReconnect: () -> Unit,
     onEdit: () -> Unit
 ) {
@@ -469,6 +490,14 @@ private fun ActiveSessionBanner(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (onWake != null && !banner.isConnecting) {
+                LaunchGhostActionButton(
+                    label = "Wake",
+                    accent = false,
+                    enabled = true,
+                    onClick = onWake
+                )
+            }
             LaunchGhostActionButton(
                 label = "Edit",
                 accent = false,
@@ -487,6 +516,7 @@ private fun ActiveSessionBanner(
 
 @Composable
 private fun EmptyHostsHeroCard(
+    onQuickPair: () -> Unit,
     onAddFirstHost: () -> Unit
 ) {
     val shape = RoundedCornerShape(32.dp)
@@ -520,13 +550,25 @@ private fun EmptyHostsHeroCard(
             )
         )
         Spacer(modifier = Modifier.height(12.dp))
-        LaunchGhostActionButton(
-            label = "+ Add Your First Host",
-            accent = true,
-            enabled = true,
-            large = true,
-            onClick = onAddFirstHost
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            LaunchGhostActionButton(
+                label = "Quick Pair (PIN / Code)",
+                accent = true,
+                enabled = true,
+                large = true,
+                onClick = onQuickPair
+            )
+            LaunchGhostActionButton(
+                label = "+ Add Manually",
+                accent = false,
+                enabled = true,
+                large = true,
+                onClick = onAddFirstHost
+            )
+        }
     }
 }
 
@@ -535,7 +577,8 @@ private fun SavedHostsSection(
     hosts: List<LaunchHostCardUi>,
     useTwoColumns: Boolean,
     onConnectHost: (HostProfile) -> Unit,
-    onEditHost: (HostProfile) -> Unit
+    onEditHost: (HostProfile) -> Unit,
+    onWakeHost: (HostProfile) -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -581,7 +624,10 @@ private fun SavedHostsSection(
                                 host = host,
                                 modifier = Modifier.weight(1f),
                                 onConnect = { onConnectHost(host.profile) },
-                                onEdit = { onEditHost(host.profile) }
+                                onEdit = { onEditHost(host.profile) },
+                                onWake = if (host.profile.macAddress.isNotBlank()) {
+                                    { onWakeHost(host.profile) }
+                                } else null
                             )
                         }
                         if (rowHosts.size == 1) {
@@ -600,7 +646,10 @@ private fun SavedHostsSection(
                         host = host,
                         modifier = Modifier.fillMaxWidth(),
                         onConnect = { onConnectHost(host.profile) },
-                        onEdit = { onEditHost(host.profile) }
+                        onEdit = { onEditHost(host.profile) },
+                        onWake = if (host.profile.macAddress.isNotBlank()) {
+                            { onWakeHost(host.profile) }
+                        } else null
                     )
                 }
             }
@@ -613,7 +662,8 @@ private fun LaunchHostCard(
     host: LaunchHostCardUi,
     modifier: Modifier = Modifier,
     onConnect: () -> Unit,
-    onEdit: () -> Unit
+    onEdit: () -> Unit,
+    onWake: (() -> Unit)? = null
 ) {
     val cardHoverGroup = remember(host.profile.id) { SpatialHoverEffectGroup.obtain() }
     val cardShape = RoundedCornerShape(30.dp)
@@ -734,17 +784,26 @@ private fun LaunchHostCard(
                     )
                 )
 
-                LaunchCardEditButton(onClick = onEdit)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onWake != null) {
+                        LaunchCardSecondaryButton(label = "Wake", onClick = onWake)
+                    }
+                    LaunchCardSecondaryButton(label = "Edit", onClick = onEdit)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun LaunchCardEditButton(
+private fun LaunchCardSecondaryButton(
+    label: String,
     onClick: () -> Unit
 ) {
-    val hoverGroup = remember { SpatialHoverEffectGroup.obtain() }
+    val hoverGroup = remember(label) { SpatialHoverEffectGroup.obtain() }
     val shape = RoundedCornerShape(18.dp)
 
     Box(
@@ -772,7 +831,7 @@ private fun LaunchCardEditButton(
                 .background(LaunchPicoBlueHover)
         )
         BasicText(
-            text = "Edit",
+            text = label,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
             style = TextStyle(
                 color = LaunchInkSecondary,
@@ -928,7 +987,7 @@ private fun NearbyLanHostsSection(
                             )
                         }
                         BasicText(
-                            text = "+ Add",
+                            text = if (item.isPairingServer) "Pair →" else "+ Add",
                             style = TextStyle(
                                 color = LaunchPicoBlue,
                                 fontSize = 19.sp,

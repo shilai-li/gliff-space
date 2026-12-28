@@ -106,6 +106,15 @@ pub enum SessionCommand {
         mime: String,
         data: Bytes,
     },
+    ClipboardFile {
+        name: String,
+        local_path: String,
+    },
+    FetchRemoteClipboardFile {
+        serial: u32,
+        index: u32,
+        dest_path: String,
+    },
     SetAudioEnabled(bool),
     SetMicEnabled(bool),
     MicPcm(Bytes),
@@ -118,6 +127,7 @@ pub enum SessionCommand {
 pub enum SessionEvent {
     Connecting,
     HostKeyFingerprint(String),
+    HostMacAddress(String),
     Connected {
         output_name: String,
         headless: bool,
@@ -160,6 +170,16 @@ pub enum SessionEvent {
     ClipboardImage {
         mime: String,
         data: Bytes,
+    },
+    ClipboardFilesOffered {
+        serial: u32,
+        names: Vec<String>,
+        sizes: Vec<u64>,
+    },
+    ClipboardFileSaved {
+        name: String,
+        dest_path: String,
+        size: u64,
     },
     /// 48 kHz 16-bit little-endian stereo PCM chunk (length is always a multiple of 4 bytes).
     AudioPcm(Bytes),
@@ -665,6 +685,14 @@ where
     let mut audio_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut mic_tx: Option<Sender<Bytes>> = None;
     let mut mic_task: Option<tokio::task::JoinHandle<()>> = None;
+    if let Some(spawner) = audio_spawner.clone() {
+        let ev = event_tx.clone();
+        tokio::spawn(async move {
+            if let Some(mac) = spawner.probe_host_mac_address().await {
+                let _ = ev.send(SessionEvent::HostMacAddress(mac));
+            }
+        });
+    }
     let mut ping_interval = tokio::time::interval(Duration::from_secs(2));
     ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Consume immediate first tick so first ping fires after 2s.
@@ -956,6 +984,25 @@ where
                                 Some(ClipboardPayload::Image { mime, data }) => {
                                     let _ = event_tx.send(SessionEvent::ClipboardImage { mime, data });
                                 }
+                                Some(ClipboardPayload::FilesOffered { serial, files }) => {
+                                    let (names, sizes): (Vec<String>, Vec<u64>) = files.into_iter().unzip();
+                                    let _ = event_tx.send(SessionEvent::ClipboardFilesOffered {
+                                        serial,
+                                        names,
+                                        sizes,
+                                    });
+                                }
+                                Some(ClipboardPayload::FileSaved {
+                                    name,
+                                    dest_path,
+                                    size,
+                                }) => {
+                                    let _ = event_tx.send(SessionEvent::ClipboardFileSaved {
+                                        name,
+                                        dest_path,
+                                        size,
+                                    });
+                                }
                                 None => {}
                             }
                         }
@@ -1117,6 +1164,24 @@ fn handle_session_command(
         }
         SessionCommand::ClipboardImage { mime, data } => {
             for (msg, bytes) in clipboard.set_local_image(mime, data) {
+                let _ = out_tx.send((ClientMsg::from(msg), bytes));
+            }
+            false
+        }
+        SessionCommand::ClipboardFile { name, local_path } => {
+            for (msg, bytes) in clipboard.set_local_file(name, std::path::PathBuf::from(local_path)) {
+                let _ = out_tx.send((ClientMsg::from(msg), bytes));
+            }
+            false
+        }
+        SessionCommand::FetchRemoteClipboardFile {
+            serial,
+            index,
+            dest_path,
+        } => {
+            for (msg, bytes) in
+                clipboard.request_remote_file(serial, index, std::path::PathBuf::from(dest_path))
+            {
                 let _ = out_tx.send((ClientMsg::from(msg), bytes));
             }
             false

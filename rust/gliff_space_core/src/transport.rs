@@ -445,6 +445,55 @@ while True:
             .context("failed to execute Hyprland action over SSH")?;
         Ok(action.label())
     }
+
+    /// Probe the remote host's primary active network interface MAC address over SSH so the
+    /// client can automatically enable Wake-on-LAN (WoL) without manual MAC entry.
+    pub async fn probe_host_mac_address(&self) -> Option<String> {
+        use tokio::io::AsyncReadExt;
+
+        const CMD: &str = "sh -c '\
+            DEV=$(ip route show default 2>/dev/null | awk \"{for(i=1;i<=NF;i++) if(\\$i==\\\"dev\\\"){print \\$(i+1); exit}}\"); \
+            if [ -n \"$DEV\" ] && [ -r \"/sys/class/net/$DEV/address\" ]; then \
+                cat \"/sys/class/net/$DEV/address\"; \
+            else \
+                for f in /sys/class/net/*/address; do \
+                    d=$(basename \"$(dirname \"$f\")\"); \
+                    case \"$d\" in lo|docker*|br-*|veth*|virbr*|tailscale*|wg*) continue ;; esac; \
+                    if [ \"$(cat \"/sys/class/net/$d/operstate\" 2>/dev/null)\" = \"up\" ]; then \
+                        cat \"$f\"; break; \
+                    fi; \
+                done; \
+            fi'";
+
+        let channel = tokio::time::timeout(Duration::from_secs(2), self.session.channel_open_session())
+            .await
+            .ok()?
+            .ok()?;
+        tokio::time::timeout(Duration::from_secs(2), channel.exec(true, CMD))
+            .await
+            .ok()?
+            .ok()?;
+        let mut stream = channel.into_stream();
+        let mut out = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut out)).await;
+        let raw = String::from_utf8_lossy(&out).trim().to_ascii_uppercase();
+        if is_valid_mac_address(&raw) {
+            Some(raw)
+        } else {
+            None
+        }
+    }
+}
+
+pub fn is_valid_mac_address(mac: &str) -> bool {
+    let parts: Vec<&str> = mac.split(':').collect();
+    if parts.len() != 6 {
+        return false;
+    }
+    let valid_hex = parts
+        .iter()
+        .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()));
+    valid_hex && mac != "00:00:00:00:00:00"
 }
 
 /// Buffers only the TCP read half passed to `russh::client::connect_stream` while keeping writes
