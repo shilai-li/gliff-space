@@ -978,13 +978,25 @@ async fn connect_ssh(
                 raw_cmd.to_string()
             }
         } else if uses_output_auto {
-            if let Some(chosen) = preferred {
+            if let Some(ext) = external {
+                tracing::info!(
+                    output = %ext.name,
+                    width = ext.width,
+                    height = ext.height,
+                    "pinning mirror --output auto to external screen"
+                );
+                rewrite_output_auto_command(raw_cmd, &ext.name)
+            } else if probe_remote_lid_closed(&session).await {
+                tracing::info!(
+                    "laptop lid is closed with no external monitor; falling back mirror --output auto to --headless"
+                );
+                rewrite_output_auto_to_headless_command(raw_cmd)
+            } else if let Some(chosen) = preferred {
                 tracing::info!(
                     output = %chosen.name,
                     width = chosen.width,
                     height = chosen.height,
-                    external = !is_internal_monitor(&chosen.name),
-                    "pinning mirror --output auto to preferred screen"
+                    "pinning mirror --output auto to internal screen"
                 );
                 rewrite_output_auto_command(raw_cmd, &chosen.name)
             } else {
@@ -1095,6 +1107,51 @@ fn command_uses_output_auto(cmd: &str) -> bool {
 
 fn command_uses_headless(cmd: &str) -> bool {
     cmd.split_whitespace().any(|tok| tok == "--headless")
+}
+
+async fn probe_remote_lid_closed(session: &Handle<SshClientHandler>) -> bool {
+    use tokio::io::AsyncReadExt;
+
+    const CMD: &str = "sh -c 'for f in /proc/acpi/button/lid/*/state; do if [ -r \"$f\" ] && grep -qi closed \"$f\" 2>/dev/null; then echo CLOSED; exit 0; fi; done; echo OPEN'";
+    let Ok(Ok(channel)) =
+        tokio::time::timeout(Duration::from_secs(2), session.channel_open_session()).await
+    else {
+        return false;
+    };
+    if tokio::time::timeout(Duration::from_secs(2), channel.exec(true, CMD))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_none()
+    {
+        return false;
+    }
+    let mut stream = channel.into_stream();
+    let mut out = String::new();
+    let _ = tokio::time::timeout(Duration::from_secs(2), stream.read_to_string(&mut out)).await;
+    out.trim() == "CLOSED"
+}
+
+fn rewrite_output_auto_to_headless_command(cmd: &str) -> String {
+    let tokens: Vec<&str> = cmd.split_whitespace().collect();
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    let mut replaced = false;
+    while i < tokens.len() {
+        if tokens[i] == "--output" && tokens.get(i + 1) == Some(&"auto") && !replaced {
+            out.push("--headless".to_string());
+            i += 2;
+            replaced = true;
+        } else if tokens[i] == "--output=auto" && !replaced {
+            out.push("--headless".to_string());
+            i += 1;
+            replaced = true;
+        } else {
+            out.push(tokens[i].to_string());
+            i += 1;
+        }
+    }
+    out.join(" ")
 }
 
 fn rewrite_headless_to_output_command(cmd: &str, output_name: &str) -> String {
@@ -1502,6 +1559,18 @@ Monitor DP-1 (ID 1):
         assert_eq!(
             rewrite_headless_to_output_command("gliff-server --stdio --output auto", "HDMI-A-1"),
             "gliff-server --stdio --output auto"
+        );
+        assert_eq!(
+            rewrite_output_auto_to_headless_command("gliff-server --stdio --output auto"),
+            "gliff-server --stdio --headless"
+        );
+        assert_eq!(
+            rewrite_output_auto_to_headless_command("gliff-server --stdio --output=auto"),
+            "gliff-server --stdio --headless"
+        );
+        assert_eq!(
+            rewrite_output_auto_to_headless_command("gliff-server --stdio --output DP-1"),
+            "gliff-server --stdio --output DP-1"
         );
     }
 }
