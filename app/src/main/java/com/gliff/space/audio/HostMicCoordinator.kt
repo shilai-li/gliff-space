@@ -15,6 +15,17 @@ object HostMicCoordinator {
     private val lock = Any()
     private val ownersByHost = HashMap<String, Owner>()
 
+    fun tryAcquireIfUnowned(hostKey: String, ownerId: String, onRevoked: () -> Unit): Boolean {
+        synchronized(lock) {
+            val existing = ownersByHost[hostKey]
+            if (existing != null && existing.ownerId != ownerId) {
+                return false
+            }
+            ownersByHost[hostKey] = Owner(ownerId, onRevoked)
+            return true
+        }
+    }
+
     fun claim(hostKey: String, ownerId: String, onRevoked: () -> Unit) {
         val previous: Owner? = synchronized(lock) {
             val old = ownersByHost[hostKey]

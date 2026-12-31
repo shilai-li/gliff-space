@@ -667,12 +667,12 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
         }
     }
 
-    private fun enableTabMic(tab: SessionTab) {
+    private fun enableTabMic(tab: SessionTab, claim: Boolean = true) {
         if (tab.profile.transportType != TransportType.SSH || tab.state != ConnectionState.CONNECTED) {
             return
         }
         val key = hostAudioKey(tab)
-        HostMicCoordinator.claim(key, tab.tabId) {
+        val onRevoked: () -> Unit = {
             mainHandler.post {
                 tab.setMicEnabled(false)
                 if (tab === activeTab) {
@@ -680,6 +680,16 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                     refreshUi()
                 }
             }
+        }
+        val granted = if (claim) {
+            HostMicCoordinator.claim(key, tab.tabId, onRevoked)
+            true
+        } else {
+            HostMicCoordinator.tryAcquireIfUnowned(key, tab.tabId, onRevoked)
+        }
+        if (!granted) {
+            tab.setMicEnabled(false)
+            return
         }
         tab.setMicEnabled(true)
         if (!micRecorder.start()) {
@@ -1434,6 +1444,17 @@ class MainActivity : SpatialLaunchActivity(), SessionTabListener, DesktopSurface
                 if (tab.state == ConnectionState.CONNECTED && prev != ConnectionState.CONNECTED) {
                     keyCapturePaused = false
                     enableTabAudio(tab, claim = false)
+                    if (tab.profile.transportType == TransportType.SSH) {
+                        val micGranted = ContextCompat.checkSelfPermission(
+                            this,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (micGranted) {
+                            enableTabMic(tab, claim = false)
+                        } else if (assignedWingSide == null) {
+                            requestMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
                     clipboardBridge.pushCurrentLocalText()
                     binding.desktopSurface.requestFocus()
                     // Auto-open saved multi-wing desk layout once on the root window
